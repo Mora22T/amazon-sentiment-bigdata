@@ -59,6 +59,30 @@ Note: Kaggle labels are 1 (negative) and 2 (positive); the stub maps them to 0/1
 ## Measured so far (stub model, synthetic data)
 Smoke test only, not a result for the paper: 1,000 synthetic rows replayed at 200 rows/s; the stream wrote all 1,000 to Mongo; the largest micro-batch (999 rows) reported 648 rows/s write throughput on a single-worker laptop setup. Real throughput and accuracy numbers come after Member C's model and the Kaggle data exist.
 
+## Batch pipeline (Member B): data, preprocessing, analytics
+
+Data: `data/download.sh` fetches the Kaggle binary reviews; `scripts/hdfs_load.sh` copies `train.csv` (3.6M rows) and `test.csv` into HDFS `/data/raw`. HDFS permissions: `/data` and `/models` are mode 750 (owner rwx, group r-x, others none), so raw reviews are not world-readable. Spark must therefore run as the HDFS owner (`HADOOP_USER_NAME=root` on this dev cluster); running as the image's `spark` user fails with `Permission denied`.
+
+```bash
+export MSYS_NO_PATHCONV=1
+# preprocess: HDFS CSV -> cleaned Parquet (/data/clean/reviews) + text-only TF-IDF pipeline (/models/preproc)
+docker run --rm --network bigdataproject_default -e HADOOP_USER_NAME=root \
+  -v "$PWD/spark:/opt/app/spark" -v "$PWD/results:/opt/app/results" -w /opt/app sentiment-spark:3.5.3 \
+  /opt/spark/bin/spark-submit --master "local[4]" --driver-memory 4g --conf spark.sql.shuffle.partitions=32 \
+  spark/preprocess.py --input hdfs:///data/raw/train.csv --report results/preprocess_report.json
+# analytics: same command with spark/analytics.py --input hdfs:///data/clean/reviews --out results/analytics.json
+```
+
+Memory: Docker Desktop had about 7.7 GB here. A 6 GB driver was killed by the kernel (out of memory); 4 GB with `local[4]` completes.
+
+Cleaning steps (counts in `results/preprocess_report.json`): drop null/empty label or text, drop invalid labels, drop duplicate (title + text), drop review-length outliers by IQR, then lower-case, strip punctuation and stop words and tokenise.
+
+Measured on the full training set (3.6M reviews, single node, 366 s): every stage kept 3,600,000 rows and the classes are balanced at 1,800,000 each. The IQR length bounds are 1 to 1,096 characters (Q1 206, Q3 562) and Kaggle reviews are capped near 1,000 characters, so the filter removed nothing on this dataset. The before/after evidence is the text-normalisation examples in the report.
+
+Analytics (`results/analytics.json`, Spark SQL with `ROW_NUMBER() OVER (PARTITION BY label ...)`): mean review length is 38.3 tokens for negative and 36.1 for positive reviews (median 34 and 31); the top terms per class are listed in the file.
+
+Tests: `tests/test_preprocess.py` and `tests/test_analytics.py` need PySpark. They skip themselves when it is missing, so a green run with "skipped" means they did not run. In the Spark image, add `/opt/spark/python` and the py4j zip to `PYTHONPATH` and `pip install pytest`.
+
 ## Team and ownership
 | Member | Owns |
 |---|---|
