@@ -12,13 +12,13 @@ from kafka import KafkaProducer
 
 
 def rows(path, limit):
-    """Yield dicts with id, label, title, text. Kaggle file has no header."""
+    """Yield dicts with id, label, title, text. A header line (non-numeric label) is skipped."""
     with open(path, newline="", encoding="utf-8") as f:
         for i, r in enumerate(csv.reader(f)):
             if i >= limit:
                 return
-            if len(r) < 3:
-                continue
+            if len(r) < 3 or (i == 0 and not r[0].strip().isdigit()):
+                continue  # short row, or the CSV header (the Kaggle files ship with one)
             yield {"id": i, "label": r[0], "title": r[1], "text": r[2]}
 
 
