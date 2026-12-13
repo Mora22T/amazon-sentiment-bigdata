@@ -57,7 +57,7 @@ Swap in the real model: `stream_predict.py --model hdfs://namenode:9000/models/<
 Note: Kaggle labels are 1 (negative) and 2 (positive); the stub maps them to 0/1.
 
 ## Measured so far (stub model, synthetic data)
-Smoke test only, not a result for the paper: 1,000 synthetic rows replayed at 200 rows/s; the stream wrote all 1,000 to Mongo; the largest micro-batch (999 rows) reported 648 rows/s write throughput on a single-worker laptop setup. Real throughput and accuracy numbers come after Member C's model and the Kaggle data exist.
+Smoke test only, not a result for the paper: 1,000 synthetic rows replayed at 200 rows/s; the stream wrote all 1,000 to Mongo; the largest micro-batch (999 rows) reported 648 rows/s write throughput on a single-worker laptop setup. Superseded by the real-model results in the Member C section below.
 
 ## Batch pipeline (Member B): data, preprocessing, analytics
 
@@ -82,6 +82,40 @@ Measured on the full training set (3.6M reviews, single node, 366 s): every stag
 Analytics (`results/analytics.json`, Spark SQL with `ROW_NUMBER() OVER (PARTITION BY label ...)`): mean review length is 38.3 tokens for negative and 36.1 for positive reviews (median 34 and 31); the top terms per class are listed in the file.
 
 Tests: `tests/test_preprocess.py` and `tests/test_analytics.py` need PySpark. They skip themselves when it is missing, so a green run with "skipped" means they did not run. In the Spark image, add `/opt/spark/python` and the py4j zip to `PYTHONPATH` and `pip install pytest`.
+
+## Training, evaluation and results (Member C)
+
+`spark/train.py` selects a model, trains it on all 3.6M cleaned reviews and evaluates it once on the held-out `test.csv` (400,000 reviews, never used for selection). It saves a full `PipelineModel` (the preprocessing stages plus the classifier) to `hdfs:///models/sentiment`: it reads the raw column `text` and outputs `prediction`, which is the contract `stream_predict.py` expects.
+
+```bash
+# same Docker run as preprocessing (see the Member B section), with spark/train.py
+... spark-submit --master "local[4]" --driver-memory 4g --conf spark.sql.shuffle.partitions=32 \
+    spark/train.py --report results/train_report.json
+# stream the real model (use --model, a fresh topic and collection)
+... spark-submit --master "local[2]" --driver-memory 2g spark/stream_predict.py \
+    --model hdfs://namenode:9000/models/sentiment --topic reviews_live --collection predictions_eval
+python scripts/stream_eval.py --log stream.log --collection predictions_eval --rate 500   # inside the Spark image
+```
+
+**Method.** Candidates: logistic regression, linear SVM (each at regularisation 1e-6, 1e-5, 1e-4, 100 iterations) and multinomial Naive Bayes, fitted on 80% of a 10% sample (359,689 rows) and scored on the other 20%. The winner on validation F1 is refit on the full training set. Seed 42.
+
+**Selection (validation F1).** Linear SVM 0.8477 (reg 1e-4, selected), 0.8475 (1e-6), 0.8471 (1e-5); logistic regression 0.8472 at all three settings; Naive Bayes 0.8009. The linear models are within 0.001 of each other, so the choice among them is not meaningful. Naive Bayes' AUC (0.537) is not comparable: Spark's evaluator uses a raw log-probability that is not a usable score for Naive Bayes; its accuracy and F1 are valid.
+
+**Held-out test (400,000 reviews).**
+
+| Metric | Value |
+|---|---|
+| Accuracy | 0.8623 |
+| Precision / recall (positive) | 0.8578 / 0.8686 |
+| F1 | 0.8631 |
+| AUC | 0.9323 |
+| Confusion (tn / fp / fn / tp) | 171,194 / 28,806 / 26,288 / 173,712 |
+
+Accuracy on a 5% sample of the training data is 0.8657, so the model is not overfitting. The refit on 3.6M rows took 37 s and the whole job 172 s (single node, 4 GB driver). A first run with 20 iterations is kept in `results/train_report_baseline_iter20.json`; its test accuracy (0.8622) is the same, so more iterations did not help. **Limitation:** the ceiling is the feature space (16,384 hashed unigram TF-IDF features). Bigrams or more features would likely help; that needs a new preprocessing run and was not done.
+
+**Streaming with the real model** (`results/stream_report.json`). 20,000 test reviews replayed live at 500 rows/s through Kafka, the saved pipeline and MongoDB on one node (`local[2]`, 2 GB driver). All 20,000 were stored with distinct ids. Accuracy 0.8613 and F1 0.8658 on the 19,999 real reviews, which matches the offline result. Throughput, taken from the per-micro-batch log (rows divided by count plus write time): median 786 rows/s, overall 706 rows/s over 118 micro-batches, range 10 to 1,266 (the first and last batches are partial). The stream kept up with the 500 rows/s producer; this does not measure the maximum rate it could sustain. One row was the CSV header replayed by the producer, a bug since fixed (`fix/producer-skip-header`); `stream_eval.py` excludes such rows and reports them as `ignored_rows`.
+
+**Notebook.** `notebooks/results.ipynb` reads the JSON reports in `results/` and draws the charts (saved to `results/figures/`).
 
 ## Team and ownership
 | Member | Owns |
