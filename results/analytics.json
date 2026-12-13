@@ -1,0 +1,204 @@
+{
+  "length_by_class": [
+    {
+      "label": 0.0,
+      "reviews": 1800000,
+      "mean_tokens": 38.32,
+      "std_tokens": 21.39,
+      "min_tokens": 1,
+      "max_tokens": 194,
+      "median_tokens": 34
+    },
+    {
+      "label": 1.0,
+      "reviews": 1800000,
+      "mean_tokens": 36.08,
+      "std_tokens": 21.79,
+      "min_tokens": 1,
+      "max_tokens": 183,
+      "median_tokens": 31
+    }
+  ],
+  "top_terms": [
+    {
+      "label": 0.0,
+      "term": "book",
+      "cnt": 888062,
+      "rank": 1
+    },
+    {
+      "label": 0.0,
+      "term": "one",
+      "cnt": 674130,
+      "rank": 2
+    },
+    {
+      "label": 0.0,
+      "term": "like",
+      "cnt": 522843,
+      "rank": 3
+    },
+    {
+      "label": 0.0,
+      "term": "get",
+      "cnt": 376830,
+      "rank": 4
+    },
+    {
+      "label": 0.0,
+      "term": "good",
+      "cnt": 375066,
+      "rank": 5
+    },
+    {
+      "label": 0.0,
+      "term": "time",
+      "cnt": 338010,
+      "rank": 6
+    },
+    {
+      "label": 0.0,
+      "term": "even",
+      "cnt": 311168,
+      "rank": 7
+    },
+    {
+      "label": 0.0,
+      "term": "movie",
+      "cnt": 297982,
+      "rank": 8
+    },
+    {
+      "label": 0.0,
+      "term": "read",
+      "cnt": 278913,
+      "rank": 9
+    },
+    {
+      "label": 0.0,
+      "term": "really",
+      "cnt": 267457,
+      "rank": 10
+    },
+    {
+      "label": 0.0,
+      "term": "much",
+      "cnt": 265261,
+      "rank": 11
+    },
+    {
+      "label": 0.0,
+      "term": "product",
+      "cnt": 253880,
+      "rank": 12
+    },
+    {
+      "label": 0.0,
+      "term": "first",
+      "cnt": 251914,
+      "rank": 13
+    },
+    {
+      "label": 0.0,
+      "term": "buy",
+      "cnt": 244611,
+      "rank": 14
+    },
+    {
+      "label": 0.0,
+      "term": "money",
+      "cnt": 230211,
+      "rank": 15
+    },
+    {
+      "label": 1.0,
+      "term": "book",
+      "cnt": 913148,
+      "rank": 1
+    },
+    {
+      "label": 1.0,
+      "term": "one",
+      "cnt": 631910,
+      "rank": 2
+    },
+    {
+      "label": 1.0,
+      "term": "great",
+      "cnt": 596957,
+      "rank": 3
+    },
+    {
+      "label": 1.0,
+      "term": "like",
+      "cnt": 468676,
+      "rank": 4
+    },
+    {
+      "label": 1.0,
+      "term": "good",
+      "cnt": 466886,
+      "rank": 5
+    },
+    {
+      "label": 1.0,
+      "term": "read",
+      "cnt": 363057,
+      "rank": 6
+    },
+    {
+      "label": 1.0,
+      "term": "well",
+      "cnt": 328764,
+      "rank": 7
+    },
+    {
+      "label": 1.0,
+      "term": "love",
+      "cnt": 308454,
+      "rank": 8
+    },
+    {
+      "label": 1.0,
+      "term": "time",
+      "cnt": 295307,
+      "rank": 9
+    },
+    {
+      "label": 1.0,
+      "term": "get",
+      "cnt": 283259,
+      "rank": 10
+    },
+    {
+      "label": 1.0,
+      "term": "really",
+      "cnt": 282048,
+      "rank": 11
+    },
+    {
+      "label": 1.0,
+      "term": "movie",
+      "cnt": 242070,
+      "rank": 12
+    },
+    {
+      "label": 1.0,
+      "term": "best",
+      "cnt": 238137,
+      "rank": 13
+    },
+    {
+      "label": 1.0,
+      "term": "first",
+      "cnt": 232265,
+      "rank": 14
+    },
+    {
+      "label": 1.0,
+      "term": "cd",
+      "cnt": 229483,
+      "rank": 15
+    }
+  ]
+}
