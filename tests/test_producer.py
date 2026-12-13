@@ -1,0 +1,16 @@
+import importlib.util
+import pathlib
+
+# Load by path: the repo folder "kafka/" would clash with the kafka-python package name.
+_p = pathlib.Path(__file__).resolve().parents[1] / "kafka" / "producer.py"
+_spec = importlib.util.spec_from_file_location("producer", _p)
+producer = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(producer)
+
+
+def test_rows_parses_headerless_csv_and_respects_limit(tmp_path):
+    f = tmp_path / "t.csv"
+    f.write_text('2,"Great","love it, works"\n1,Bad,broke\nshort\n2,x,y\n', encoding="utf-8")
+    out = list(producer.rows(str(f), limit=3))
+    assert [r["label"] for r in out] == ["2", "1"]  # 'short' row skipped; limit counts raw lines
+    assert out[0] == {"id": 0, "label": "2", "title": "Great", "text": "love it, works"}
