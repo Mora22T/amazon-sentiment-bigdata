@@ -75,7 +75,7 @@ docker run --rm --network bigdataproject_default -e HADOOP_USER_NAME=root \
 
 Memory: Docker Desktop had about 7.7 GB here. A 6 GB driver was killed by the kernel (out of memory); 4 GB with `local[4]` completes.
 
-Cleaning steps (counts in `results/preprocess_report.json`): drop null/empty label or text, drop invalid labels, drop duplicate (title + text), drop review-length outliers by IQR, then lower-case, strip punctuation and stop words and tokenise.
+Cleaning steps (counts in `results/preprocess_report.json`): drop null/empty label or text, drop invalid labels, drop duplicate (title + text), drop review-length outliers by IQR, then lower-case, strip HTML, punctuation and escaped newlines, tokenise, remove stop words and build hashed TF-IDF features (16,384 dims).
 
 Measured on the full training set (3.6M reviews, single node, 366 s): every stage kept 3,600,000 rows and the classes are balanced at 1,800,000 each. The IQR length bounds are 1 to 1,096 characters (Q1 206, Q3 562) and Kaggle reviews are capped near 1,000 characters, so the filter removed nothing on this dataset. The before/after evidence is the text-normalisation examples in the report.
 
