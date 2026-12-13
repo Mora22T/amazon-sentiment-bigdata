@@ -1,0 +1,58 @@
+{
+  "input": "hdfs:///data/raw/train.csv",
+  "output": "hdfs:///data/clean/reviews",
+  "pipeline": "hdfs:///models/preproc",
+  "num_features": 16384,
+  "steps": [
+    {
+      "step": "raw rows",
+      "rows": 3600000
+    },
+    {
+      "step": "after dropping null/empty label or text",
+      "rows": 3600000
+    },
+    {
+      "step": "after dropping invalid labels",
+      "rows": 3600000
+    },
+    {
+      "step": "after dropping duplicates (title+text)",
+      "rows": 3600000
+    },
+    {
+      "step": "IQR bounds on review length (chars)",
+      "q1": 206.0,
+      "q3": 562.0,
+      "low": 1,
+      "high": 1096.0
+    },
+    {
+      "step": "after dropping length outliers (IQR)",
+      "rows": 3600000
+    },
+    {
+      "step": "after cleaning (reviews left with >= 1 token)",
+      "rows": 3600000
+    }
+  ],
+  "class_counts": {
+    "1.0": 1800000,
+    "0.0": 1800000
+  },
+  "examples": [
+    {
+      "before": "This was a easy to read book that made me want to keep reading on and on, not easy to put down.It left me wanting to read the follow on, which I hope is coming soon. I used to read a lot but have gott",
+      "after": "this was a easy to read book that made me want to keep reading on and on not easy to put down it left me wanting to read the follow on which i hope is coming soon i used to read a lot but have gotten "
+    },
+    {
+      "before": "It clearly says on line this will work on a Mac OS system. The disk comes and it does not, only Windows . Do Not order this if you have a Mac!!!!!!!",
+      "after": "it clearly says on line this will work on a mac os system the disk comes and it does not only windows do not order this if you have a mac"
+    },
+    {
+      "before": "One of these 26 songs played as background music on a YouTube video of some kind of gymnastic or dance feat out of Russia. I hunted down the melody, read the English lyrics, then decided to see what e",
+      "after": "one of these songs played as background music on a youtube video of some kind of gymnastic or dance feat out of russia i hunted down the melody read the english lyrics then decided to see what else wa"
+    }
+  ],
+  "seconds": 366.2
+}
