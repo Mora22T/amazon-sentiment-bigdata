@@ -1,0 +1,19 @@
+# secrets and local config
+.env
+kaggle.json
+.vscode/
+# raw / sample data, never committed
+data/raw/
+data/sample/
+data/*.zip
+*.csv
+*.parquet
+# python / jupyter
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+*.pyc
+# local model / spark artefacts
+models/
+metrics/
+spark-warehouse/
