@@ -1,0 +1,952 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+% Course formatting rules: 1-inch margins, double spacing, numbered pages.
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\doublespacing
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{pgfgantt}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}{../results/figures/}}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible,
+  keywordstyle=\color{blue!60!black},
+  commentstyle=\color{gray},
+  showstringspaces=false,
+  float=tbp
+}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\begin{document}
+
+\title{Batch and Real-Time Sentiment Analysis of Four Million Amazon Reviews with Hadoop, Spark and Kafka}
+
+\author{
+\IEEEauthorblockN{Omar Tarek Amer}
+\IEEEauthorblockA{ID 231001242\\
+School of Information Technology\\ and Computer Science\\
+Nile University, Giza, Egypt\\
+O.tarek2342@nu.edu.eg}
+\and
+\IEEEauthorblockN{Hamza Salah Mohamed}
+\IEEEauthorblockA{ID 231000635\\
+School of Information Technology\\ and Computer Science\\
+Nile University, Giza, Egypt\\
+H.Mohamed2335@nu.edu.eg}
+\and
+\IEEEauthorblockN{Abdelrahman Bassem Mohamed}
+\IEEEauthorblockA{ID 231000132\\
+School of Information Technology\\ and Computer Science\\
+Nile University, Giza, Egypt\\
+A.Mohamed2332@nu.edu.eg}
+}
+
+{\setstretch{1}\maketitle}
+\thispagestyle{plain}
+\pagestyle{plain}
+
+\begin{abstract}
+People leave far more product reviews than anyone can read, and the useful signal in them, whether
+customers are happy or not, fades quickly if nobody looks. We built a pipeline that labels Amazon
+reviews as positive or negative, both over the full archive and as new reviews arrive. Reviews are
+stored in HDFS, cleaned and turned into TF-IDF features with Apache Spark, and used to compare five
+classifiers in Spark MLlib. The best one, a linear support vector machine, is saved together with the
+cleaning steps as a single Spark pipeline. A Spark Structured Streaming job loads that same pipeline,
+reads reviews from Apache Kafka and writes predictions to MongoDB. On 400{,}000 reviews that were
+never used during development, the model scores 86.23\% accuracy, an F1 of 0.863 and an AUC of
+0.932. When we streamed 20{,}000 test reviews through Kafka at 500 per second, every review was stored
+exactly once, the job kept pace with the producer (median 786 reviews per second per batch), and the
+live accuracy was within 0.1 percentage points of the offline result. Everything runs from one Docker
+Compose file on a single laptop, and the code and measurements are public under the MIT licence.
+\end{abstract}
+
+\begin{IEEEkeywords}
+big data, sentiment analysis, Apache Spark, Apache Kafka, HDFS, MapReduce, stream processing, text classification
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introduction}
+%======================================================================
+
+Anyone who has bought something online has read reviews before deciding. Sellers read them too,
+or at least they should: a run of one-star reviews is often the first sign of a faulty batch or a
+misleading product page. The problem is volume. A large marketplace collects millions of reviews,
+and they never stop coming. Reading them by hand is out of the question, and a report that is built
+once a night tells you about a problem a day late.
+
+That is what made this a big data project for us rather than a text classification exercise. The
+dataset we chose has four million reviews and takes about 1.7~GB on disk, which is too much to clean
+and train on comfortably in a single Python process. New reviews arrive continuously, so the system
+has to handle a stream as well as an archive. And the text is messy: HTML fragments, escaped
+newlines, shouting in capital letters, and products ranging from novels to hard drives. These are the
+volume, velocity and variety problems described in our course text \cite{emc2015}.
+
+\subsection{Problem statement}
+Given the text of a product review, decide whether the opinion is positive or negative. Do it for
+the whole historical archive in batch, and for new reviews as they arrive, using the same model and
+the same cleaning rules in both cases, on hardware a student team actually has.
+
+\subsection{Objectives}
+We fixed four objectives for the project window of 1 to 25 December 2026, each with a number we could
+check at the end:
+\begin{itemize}
+  \item \textbf{O1, accuracy:} at least 85\% accuracy and an F1 of at least 0.85 on the official
+  400{,}000-review test set, which we would not touch until the model was chosen.
+  \item \textbf{O2, scale:} clean and train on all 3.6 million training reviews on one laptop with
+  about 8~GB of memory for Docker, with no single batch job taking longer than 10 minutes.
+  \item \textbf{O3, streaming:} keep up with reviews arriving at 500 per second through Kafka, lose
+  and duplicate none of them, and stay within one percentage point of the offline accuracy.
+  \item \textbf{O4, reproducibility:} start the whole system from a fresh clone with one command,
+  and save every number we report as a file in the repository.
+\end{itemize}
+Section~\ref{sec:results} checks each one against what we measured.
+
+\subsection{Dataset}
+We used the Amazon Review Polarity dataset, which Zhang, Zhao and LeCun \cite{zhang2015} built from
+the Stanford SNAP collection of Amazon reviews \cite{mcauley2013}; we downloaded the Kaggle copy.
+Each row has three fields: a class (1 for negative, made from one- and two-star reviews; 2 for
+positive, from four- and five-star reviews), a title, and the review body. Three-star reviews were
+left out when the dataset was made, so the task is purely positive versus negative. There are
+3{,}600{,}000 training rows and 400{,}000 test rows, both split exactly 50/50, in CSV format.
+
+We picked it for four reasons. It is big enough that distributed tools make a real difference. It
+is public and widely used for research, so our results can be compared with others. The labels come
+from star ratings, so nobody had to annotate four million reviews by hand. And it contains no names
+or user IDs, which keeps the privacy risk low.
+
+\subsection{Contributions}
+\begin{enumerate}
+  \item A containerised Hadoop, Spark, Kafka and MongoDB pipeline in which batch and streaming
+  share one saved Spark pipeline, so the cleaning used in training is exactly the cleaning used live.
+  \item A comparison of five classifiers on 3.6 million reviews, with model selection kept strictly
+  apart from the final test.
+  \item A streaming test that checks completeness, duplicates and accuracy, not only speed.
+  \item An open-source release with the scripts, tests and result files behind every number here.
+\end{enumerate}
+
+%======================================================================
+\section{Related Work}
+%======================================================================
+
+\textbf{Sentiment classification.} Pang, Lee and Vaithyanathan \cite{pang2002} were among the first to
+show that ordinary machine learning works well for review polarity. On movie reviews they compared
+naive Bayes, maximum entropy and support vector machines over bag-of-words features, and SVMs came out
+ahead. Joachims \cite{joachims1998} had already explained why SVMs suit text: the vectors are huge and
+sparse, and most words carry a little information. Liu \cite{liu2012} gives a broad survey of the
+field, from whole-document polarity down to opinions about individual product features. Our model
+choice follows this line of work: linear models on sparse TF-IDF vectors, with naive Bayes as the
+simple baseline.
+
+\textbf{The Amazon polarity benchmark.} Zhang \emph{et al.} \cite{zhang2015} released our dataset to test
+character-level convolutional networks against bag-of-words and TF-IDF baselines. Deep models score
+higher on it than linear ones. We did not try to beat those scores. Our question was different: how
+well does a cheap, explainable model do when it has to live inside a distributed batch and streaming
+system, and what does it take to build that system?
+
+\textbf{Distributed processing.} MapReduce \cite{dean2008} made large-scale processing practical by
+splitting work into map and reduce steps over a distributed file system such as HDFS
+\cite{shvachko2010}. Spark \cite{zaharia2016} keeps intermediate results in memory and offers
+DataFrames and SQL, which makes iterative work like model training much faster than a chain of
+MapReduce jobs. MLlib \cite{meng2016} supplies the classifiers and feature tools we use. Feature
+hashing \cite{weinberger2009} lets us turn text into vectors without building and sharing a
+vocabulary of millions of words, and TF-IDF weighting \cite{salton1988} reduces the weight of words
+that appear in almost every review.
+
+\textbf{Streaming.} Kafka \cite{kreps2011} is a distributed, durable log that lets producers and consumers
+work at their own pace. Spark Structured Streaming \cite{armbrust2018} treats a stream as a table that
+keeps growing and processes it in small batches, saving its position so it can resume after a
+restart. Many student and tutorial projects show either batch training or a streaming demo with a
+dummy model. What we add is the link between the two, through one shared pipeline, and a measured
+comparison of the live stream against the offline result.
+
+%======================================================================
+\section{Methodology}
+%======================================================================
+
+\subsection{System design}
+Fig.~\ref{fig:arch} shows how the parts fit together. Every service runs in a container defined in
+one \texttt{docker-compose.yml}, so all three of us ran exactly the same setup.
+Table~\ref{tab:stack} lists each tool and why we chose it.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=4mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=7mm, minimum width=17mm, fill=white},
+  store/.style={box, fill=blue!6},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box] (csv) {Kaggle CSV\\(train/test)};
+\node[store, right=of csv] (hdfs) {HDFS\\\texttt{/data/raw}};
+\node[box, right=of hdfs] (prep) {Spark\\preprocess};
+\node[box, below=of prep] (train) {Spark MLlib\\train + select};
+\node[store, left=of train] (model) {HDFS\\\texttt{/models}};
+\node[box, below=9mm of csv] (prod) {Kafka\\producer};
+\node[store, below=of prod] (kafka) {Kafka topic\\(ZooKeeper)};
+\node[box, right=of kafka] (stream) {Spark Structured\\Streaming};
+\node[store, right=of stream] (mongo) {MongoDB\\predictions};
+\node[box, below=of mongo] (nb) {Notebook\\charts};
+\draw[arr] (csv) -- (hdfs);
+\draw[arr] (hdfs) -- (prep);
+\draw[arr] (prep) -- (train);
+\draw[arr] (train) -- (model);
+\draw[arr] (csv) -- (prod);
+\draw[arr] (prod) -- (kafka);
+\draw[arr] (kafka) -- (stream);
+\draw[arr] (model) -- node[left, font=\tiny]{loads} (stream);
+\draw[arr] (stream) -- (mongo);
+\draw[arr] (mongo) -- (nb);
+\begin{scope}[on background layer]
+\node[draw=gray, dashed, rounded corners, fit=(hdfs)(prep)(train)(model), inner sep=2mm, label={[font=\tiny]above:batch path}] {};
+\node[draw=gray, dashed, rounded corners, fit=(prod)(kafka)(stream)(mongo), inner sep=2mm, label={[font=\tiny]below:stream path}] {};
+\end{scope}
+\end{tikzpicture}}
+\caption{System architecture and data flow. The batch path trains one Spark pipeline; the stream path loads that same pipeline from HDFS.}
+\label{fig:arch}
+\end{figure}
+
+\begin{table}[t]
+\caption{Technology stack and why we chose it}
+\label{tab:stack}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}p{1.45cm}p{1.6cm}Y@{}}
+\toprule
+Layer & Tool & Reason \\
+\midrule
+Storage & HDFS 3.2.1 & Distributed storage for raw data, cleaned Parquet and models; Spark reads it directly. \\
+Baseline & Hadoop Streaming & Word counts per class, as a first look at the data and a check on later results. \\
+Processing & Spark 3.5.3 & Cleaning, SQL analytics and model training in one engine, in memory. \\
+Ingestion & Kafka + ZooKeeper (Confluent 7.5.3) & Durable, replayable message log between the review source and the consumer. \\
+Stream processing & Structured Streaming & Same DataFrame API and same saved pipeline as batch; saves its position. \\
+Serving store & MongoDB 7 & One flexible document per prediction; easy to query from the notebook. \\
+Deployment & Docker Compose & One command starts all seven services the same way on every machine. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Room to grow.} Each layer can grow on its own: HDFS by adding datanodes, Spark by adding
+workers (the master and worker are already separate containers), and Kafka by adding partitions and
+brokers. The streaming job takes at most 2{,}000 messages per batch, so a sudden backlog cannot run it
+out of memory. Batch and streaming agree on one simple contract: a saved Spark \texttt{PipelineModel}
+that reads a column called \texttt{text} and adds a column called \texttt{prediction}. A better model
+can be dropped in later without touching the streaming code.
+
+\subsection{Project planning}
+\textbf{Team.} We split the work into three parts, one per person. Omar Tarek Amer (A) set up the
+infrastructure, the Kafka producer, the streaming job and MongoDB security. Hamza Salah Mohamed (B)
+handled getting the data, loading HDFS, the MapReduce baseline, preprocessing and analytics.
+Abdelrahman Bassem Mohamed (C) handled model training, evaluation, the results notebook and the
+figures. Each feature lived on its own Git branch and was merged into \texttt{main} through a pull
+request, following a short list of team rules we wrote at the start.
+
+\textbf{Schedule.} We had three and a half weeks, from 1 December to the submission on 25 December.
+Fig.~\ref{fig:gantt} shows the schedule. The first week went on the idea, the dataset and the design.
+The second week was for building, with A and B working in parallel. That was possible because A built the
+streaming job against a placeholder model with the same inputs and outputs as the real one, so the
+stream did not have to wait for training to finish. The last ten days were for the figures, the paper
+and checking each other's work.
+
+\begin{figure*}[t]
+\centering
+\begin{ganttchart}[
+  time slot format=isodate,
+  hgrid, vgrid={*1{gray!30, dotted}},
+  x unit=0.36cm, y unit chart=0.46cm, y unit title=0.5cm,
+  title height=1,
+  bar height=0.6,
+  bar/.append style={fill=blue!35},
+  group/.append style={fill=black!70},
+  group height=.25,
+  milestone/.append style={fill=red!70},
+  bar label font=\scriptsize,
+  milestone label font=\scriptsize\itshape,
+  group label font=\scriptsize\bfseries,
+  title label font=\scriptsize
+]{2026-12-01}{2026-12-25}
+\gantttitlecalendar{month=name, day} \\
+\ganttgroup{Phase 1: idea, design, setup}{2026-12-01}{2026-12-09} \\
+\ganttbar{Topic, objectives, dataset (all)}{2026-12-01}{2026-12-03} \\
+\ganttbar{Architecture and work split (all)}{2026-12-03}{2026-12-05} \\
+\ganttmilestone{Plan agreed}{2026-12-05} \\
+\ganttbar{Docker stack, Mongo security (A)}{2026-12-05}{2026-12-09} \\
+\ganttbar{Download, HDFS load, MapReduce (B)}{2026-12-06}{2026-12-09} \\
+\ganttgroup{Phase 2: build and evaluate}{2026-12-07}{2026-12-14} \\
+\ganttbar{Paper part 1: intro, plan, design (all)}{2026-12-07}{2026-12-11} \\
+\ganttbar{Kafka producer, stream on stub model (A)}{2026-12-09}{2026-12-12} \\
+\ganttbar{Preprocessing and analytics (B)}{2026-12-10}{2026-12-13} \\
+\ganttbar{Model selection, training, test (C)}{2026-12-11}{2026-12-13} \\
+\ganttbar{Live stream evaluation (A, C)}{2026-12-13}{2026-12-14} \\
+\ganttmilestone{Pipeline complete}{2026-12-14} \\
+\ganttgroup{Phase 3: results and paper}{2026-12-13}{2026-12-25} \\
+\ganttbar{Notebook and figures (C)}{2026-12-13}{2026-12-16} \\
+\ganttbar{Paper part 2: results, discussion (all)}{2026-12-15}{2026-12-21} \\
+\ganttbar{Review, Overleaf formatting, checks (all)}{2026-12-21}{2026-12-24} \\
+\ganttmilestone{Submission}{2026-12-25}
+\end{ganttchart}
+\caption{Project schedule for 1--25 December 2026. Letters show who owned each task (A, B, C).}
+\label{fig:gantt}
+\end{figure*}
+
+\textbf{Resources.} Table~\ref{tab:resources} sums up what we used. All the software is free and open
+source, so the project cost nothing. The real limit was memory: Docker Desktop had about 7.7~GB to
+work with, and that shaped several decisions described in Section~\ref{sec:risks}.
+
+\begin{table}[t]
+\caption{Resources}
+\label{tab:resources}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}p{1.45cm}Y@{}}
+\toprule
+Resource & What we used \\
+\midrule
+Hardware & Our own laptops; all reported runs used one machine with about 7.7~GB of RAM for Docker. \\
+Compute & Spark worker 2 cores and 2~GB. Batch jobs \texttt{local[4]} with a 4~GB driver. Stream \texttt{local[2]} with a 2~GB driver. \\
+Storage & HDFS with one datanode (replication 1); about 1.7~GB of raw CSV plus the Parquet output. \\
+Software & Hadoop 3.2.1, Spark 3.5.3, Kafka and ZooKeeper (Confluent 7.5.3), MongoDB 7, Python 3, Docker. \\
+Budget & 0~EGP. If the data outgrew one machine, cloud servers would be the first real cost. \\
+People & Three students, one area each, reviewing each other's work before merging. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Risks}
+\label{sec:risks}
+Table~\ref{tab:risks} lists the risks we planned for. Three of them actually happened, and the table
+says how we handled them.
+
+\begin{table}[t]
+\caption{Risks and how we handled them}
+\label{tab:risks}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}p{1.6cm}p{0.55cm}Y@{}}
+\toprule
+Risk & Level & Mitigation \\
+\midrule
+Running out of memory & High & \emph{Happened.} A 6~GB Spark driver was killed by the operating system. We moved cached stages to disk and used a 4~GB driver with \texttt{local[4]}; the full run then finished. \\
+Stream waiting on the model & Med. & Built the stream first against a clearly labelled stub model with the same contract. \\
+Test data leaking into choices & High & Models were compared on a 10\% sample of the training file only; the test file was read once, at the end. \\
+Leaked passwords or data & High & MongoDB login required, app user limited to one database, secrets in an untracked \texttt{.env}, HDFS folders at mode 750. \\
+Bad input in the stream & Med. & \emph{Happened.} The producer sent the CSV header as if it were a review. We fixed the producer, and the evaluator skips and counts such rows. \\
+Permission errors in HDFS & Med. & \emph{Happened.} Spark running as its default user was refused access to the 750 folders; we run it as the folder owner on the dev cluster. \\
+Team merge conflicts & Med. & One branch per feature, pull requests into \texttt{main}, and an agreed model contract. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Data lifecycle}
+Fig.~\ref{fig:arch} doubles as our data flow diagram. Data moves through five stages:
+\begin{enumerate}
+  \item \textbf{Acquire.} A script downloads the dataset. Raw files never go into Git.
+  \item \textbf{Store.} A load script copies \texttt{train.csv} and \texttt{test.csv} into HDFS
+  under \texttt{/data/raw}. We never edit the raw files; every later step writes new output.
+  \item \textbf{Process.} Spark writes cleaned reviews as Parquet to \texttt{/data/clean/reviews}
+  and saved pipelines to \texttt{/models}. In the stream, reviews arrive as JSON on a Kafka topic,
+  pass through the saved pipeline, and land in MongoDB as one document each.
+  \item \textbf{Analyse.} Spark SQL summarises the cleaned data, and the training and stream
+  evaluation jobs write their results as JSON files in \texttt{results/}.
+  \item \textbf{Visualise.} A Jupyter notebook reads only those JSON files and draws every chart in
+  this paper, so the charts can be redrawn without running Spark again.
+\end{enumerate}
+
+\textbf{Security and privacy.} The data has no reviewer names or IDs to begin with. In HDFS, the data
+and model folders have mode 750, meaning the owner can read and write, the group can only read, and
+everyone else gets nothing. MongoDB requires a login, and the application signs in as
+\texttt{sentiment\_app}, a user that can only read and write the \texttt{sentiment} database. If that
+password ever leaked, it could not be used to reach other databases or manage the server. The stream
+keeps only the review id, label, text and prediction. Passwords live in a \texttt{.env} file that Git
+ignores; the repository only contains an example file with placeholders.
+
+\subsection{MapReduce baseline}
+As a first look at the data, we ran a word count split by class as a Hadoop Streaming job on a YARN
+cluster (Hadoop 3.2.1). The mapper reads each review and emits the key \texttt{<class> <word>} with a
+count of 1; the reducer adds the counts up. It skips the header line and any broken rows. The YARN
+worker image has no Python installed, so instead of changing the containers we shipped a standalone
+Python build to the tasks through Hadoop's distributed cache (the \texttt{-archives} option). The
+input was a 100{,}000-review sample of the training file stored in HDFS. Both scripts have unit
+tests, and the whole run is one script in the repository.
+
+\subsection{Data preprocessing}
+\label{sec:prep}
+Preprocessing is a single Spark job over all 3.6 million training reviews. After each step it records
+how many rows are left, and saves those counts to \texttt{preprocess\_report.json}
+(Table~\ref{tab:prep}).
+
+\textbf{Missing data.} We drop rows where the label or the text is missing, or where the text is empty
+once spaces are trimmed. There is no sensible way to fill in a missing review, so dropping is the
+honest option.
+
+\textbf{Invalid labels and duplicates.} We keep only labels 1 and 2 and map them to 0 (negative) and
+1 (positive), which also removes any stray header line inside the file. Reviews with the same title
+and text are kept only once, so repeated reviews cannot make the scores look better than they are.
+
+\textbf{Outliers.} We filter on review length in characters using the interquartile range rule. With
+$Q_1$ and $Q_3$ the first and third quartiles of length, a review is kept when
+\begin{equation}
+\max(1,\, Q_1 - 1.5\,\mathrm{IQR}) \le \mathrm{len} \le Q_3 + 1.5\,\mathrm{IQR},
+\label{eq:iqr}
+\end{equation}
+where $\mathrm{IQR} = Q_3 - Q_1$. Spark's \texttt{approxQuantile} computes the quartiles within 1\%
+error, which spares us a full sort of 3.6 million numbers.
+
+\textbf{Noise.} Text is lower-cased. Escaped newlines (\verb|\n|), HTML tags, HTML entities and
+anything that is not a letter or a space are removed, and runs of spaces become one.
+Table~\ref{tab:examples} shows real reviews before and after.
+
+\textbf{Features.} The cleaned text is split into words, common English stop words are removed, and
+each review becomes a 16{,}384-dimensional vector of word counts using feature hashing
+\cite{weinberger2009}. These counts are then weighted by inverse document frequency \cite{salton1988},
+ignoring words that appear in fewer than two reviews. Hashing means we never have to build or ship a
+vocabulary of millions of words; the price is that two words occasionally share a slot.
+
+One decision mattered more than the rest: the cleaning step is part of the saved pipeline, as a
+\texttt{SQLTransformer}, not a separate script (Listing~\ref{lst:pipeline}). Because the stream loads
+the same pipeline, a review coming through Kafka is cleaned by exactly the same rules as the training
+data. There is no second copy of the cleaning code that could quietly drift.
+
+\begin{lstlisting}[language=Python, caption={The preprocessing pipeline (\texttt{spark/preprocess.py}).}, label={lst:pipeline}]
+def build_pipeline(num_features=1 << 14):
+    return Pipeline(stages=[
+        SQLTransformer(statement=CLEAN_SQL),  # clean text
+        Tokenizer(inputCol="clean", outputCol="tokens"),
+        StopWordsRemover(inputCol="tokens", outputCol="words"),
+        HashingTF(inputCol="words", outputCol="tf",
+                  numFeatures=num_features),
+        IDF(inputCol="tf", outputCol="features", minDocFreq=2),
+    ])
+\end{lstlisting}
+
+\textbf{Fitting it in memory.} Each step's output is cached on disk
+(\texttt{StorageLevel.DISK\_ONLY}) and the previous step's cache is released, because 3.6 million
+reviews do not fit in a laptop's Spark memory. We deliberately do not cache the raw CSV: reading it
+again is cheaper than holding 1.5~GB in cache. The output is written as 8 Parquet files of similar
+size so the training job can read them in parallel.
+
+\begin{table}[t]
+\caption{Rows left after each preprocessing step (full training set)}
+\label{tab:prep}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}Yr@{}}
+\toprule
+Step & Rows \\
+\midrule
+Raw rows & 3{,}600{,}000 \\
+Drop missing or empty label or text & 3{,}600{,}000 \\
+Drop invalid labels & 3{,}600{,}000 \\
+Drop duplicates (title + text) & 3{,}600{,}000 \\
+Drop length outliers (kept 1--1{,}096 chars) & 3{,}600{,}000 \\
+Drop reviews empty after cleaning & 3{,}600{,}000 \\
+\midrule
+Negative / positive & 1{,}800{,}000 / 1{,}800{,}000 \\
+Job time, one machine & 366~s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[t]
+\caption{Text cleaning on real reviews}
+\label{tab:examples}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}YY@{}}
+\toprule
+Before & After \\
+\midrule
+\texttt{It clearly says on line this will work on a Mac OS system. The disk comes and it does not, only Windows . Do Not order this if you have a Mac!!!!!!!} &
+\texttt{it clearly says on line this will work on a mac os system the disk comes and it does not only windows do not order this if you have a mac} \\
+\addlinespace
+\texttt{One of these 26 songs played as background music on a YouTube video\ldots} &
+\texttt{one of these songs played as background music on a youtube video\ldots} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Exploratory analytics}
+Spark SQL gives us review length statistics per class and the most common words in each class. To
+rank words within each class in a single query, we use a window function:
+\texttt{ROW\_NUMBER() OVER (PARTITION BY label ORDER BY cnt DESC)}.
+
+\subsection{Choosing and training the model}
+We compared three kinds of model known to work well on sparse text \cite{pang2002,joachims1998}:
+\begin{itemize}
+  \item logistic regression with regularisation $\lambda \in \{10^{-6}, 10^{-5}, 10^{-4}\}$ and up to 100 iterations;
+  \item a linear SVM with the same $\lambda$ values and iterations;
+  \item multinomial naive Bayes with smoothing 1.0, as a fast baseline.
+\end{itemize}
+To choose, we took a random 10\% of the cleaned training data (359{,}689 reviews) and split it 80/20
+into training and validation, with a fixed seed of 42. Whichever model had the best F1 on validation
+was then retrained on all 3.6 million reviews. Only after that did we clean and score the test file,
+once. As a check for overfitting, we also scored the final model on a 5\% sample of its own training
+data.
+
+Our first attempt allowed only 20 iterations, and two of the regularisation settings came out with
+identical scores. That usually means the optimiser stopped before it settled, so we raised the limit
+to 100. We kept the 20-iteration results as a separate report so the two runs can be compared.
+
+What we save at the end is one \texttt{PipelineModel}: the preprocessing steps followed by the
+classifier (Listing~\ref{lst:final}). It takes raw review text and returns 0 or 1.
+
+\begin{lstlisting}[language=Python, caption={Joining preprocessing and classifier into one pipeline (\texttt{spark/train.py}).}, label={lst:final}]
+preproc = PipelineModel.load(a.preproc)
+final = PipelineModel(stages=preproc.stages + [clf])
+final.write().overwrite().save(a.model)  # hdfs:///models/sentiment
+\end{lstlisting}
+
+\textbf{How we measure.} We report accuracy, precision, recall and F1 for the positive class, the
+confusion matrix, and the area under the ROC curve. With TP, FP and FN the numbers of true positives,
+false positives and false negatives,
+\begin{equation}
+F_1 = \frac{2\,\mathrm{TP}}{2\,\mathrm{TP} + \mathrm{FP} + \mathrm{FN}}.
+\label{eq:f1}
+\end{equation}
+Since both classes are the same size, accuracy and F1 tell a consistent story here.
+
+\subsection{Streaming}
+A small Python producer reads test reviews and sends them to a Kafka topic as JSON, at a rate we
+choose. The Spark Structured Streaming job reads the topic, parses each message, runs it through the
+saved pipeline and writes each batch to MongoDB, logging how many rows it wrote and how long it took
+(Listing~\ref{lst:stream}). The job saves its position in the topic, so if it is restarted it carries
+on from its last completed batch. This gives at-least-once delivery: if the job crashed halfway
+through writing a batch, that batch would be processed again and its rows written twice. That is why
+our evaluation counts distinct review ids as well as stored rows.
+
+\begin{lstlisting}[language=Python, caption={The core of the streaming job (\texttt{spark/stream\_predict.py}).}, label={lst:stream}]
+raw = (spark.readStream.format("kafka")
+       .option("subscribe", a.topic)
+       .option("maxOffsetsPerTrigger", 2000).load())
+reviews = (raw.select(from_json(col("value").cast("string"),
+                                SCHEMA).alias("r"))
+              .select("r.*").dropna(subset=["text"]))
+preds = model.transform(reviews)   # same pipeline as batch
+q = (preds.writeStream.foreachBatch(write_batch)
+          .option("checkpointLocation", a.checkpoint).start())
+\end{lstlisting}
+
+For the test, we sent 20{,}000 test reviews at 500 per second into a new topic and a new collection,
+so no earlier run could mix in. A separate script then checked that every review was stored exactly
+once, compared the predictions with the true labels, and worked out throughput from the per-batch log.
+
+%======================================================================
+\section{Results}
+\label{sec:results}
+%======================================================================
+
+\subsection{What the data looks like}
+The cleaned training set is exactly balanced (Fig.~\ref{fig:balance}). Negative reviews run slightly
+longer than positive ones: 38.3 words on average (median 34) against 36.1 (median 31), after stop
+words are removed (Fig.~\ref{fig:length}). Unhappy customers, it seems, have a little more to say.
+The most common words overlap a lot between classes (\emph{book}, \emph{one}, \emph{like},
+\emph{good}), but each class has its own giveaways: \emph{great}, \emph{love} and \emph{best} make the
+positive top 15, while \emph{buy} and \emph{money} make the negative one (Fig.~\ref{fig:terms}).
+\emph{Book}, \emph{movie} and \emph{cd} near the top of both lists show how much of the data is about
+books, films and music.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.8\columnwidth]{01_class_balance.png}
+\caption{Class balance of the cleaned training set (3.6 million reviews).}
+\label{fig:balance}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.8\columnwidth]{02_length_by_class.png}
+\caption{Review length in words, after stop-word removal, by class.}
+\label{fig:length}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{03_top_terms.png}
+\caption{Most frequent words per class, ranked with a Spark SQL window function.}
+\label{fig:terms}
+\end{figure}
+
+\subsection{MapReduce baseline}
+The job (\texttt{job\_1797356101013\_0001}, Fig.~\ref{fig:yarn}) finished successfully in 28~s of wall time with two map
+tasks and one reduce task. It read 100{,}001 lines (the sample plus its header), emitted 7{,}728{,}867
+\texttt{(class word, 1)} pairs and wrote 139{,}541 distinct class--word counts back to HDFS. Negative
+reviews produced 3.92 million words against 3.81 million for positive ones, even though the sample
+holds fewer negative reviews (48{,}732 against 51{,}267). That matches what Spark found on the full
+data: unhappy customers write more. Table~\ref{tab:mr} shows how a few opinion words split between
+the classes. Raw counts like these already separate the classes well, which is what the TF-IDF model
+later learns to weigh.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{08_yarn_applications.png}
+\caption{YARN ResourceManager after the MapReduce job: \texttt{sentiment-wordcount-per-class} is FINISHED with final status SUCCEEDED.}
+\label{fig:yarn}
+\end{figure}
+
+\begin{table}[t]
+\caption{Selected word counts from the MapReduce job (100{,}000-review sample)}
+\label{tab:mr}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}Yrrr@{}}
+\toprule
+Word & Negative & Positive & Pos./Neg. \\
+\midrule
+excellent & 709 & 3{,}085 & 4.35 \\
+great & 6{,}040 & 17{,}032 & 2.82 \\
+love & 3{,}361 & 9{,}421 & 2.80 \\
+not & 35{,}605 & 19{,}033 & 0.53 \\
+disappointed & 2{,}994 & 788 & 0.26 \\
+money & 5{,}520 & 1{,}191 & 0.22 \\
+worst & 2{,}634 & 182 & 0.07 \\
+waste & 3{,}519 & 134 & 0.04 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Preprocessing}
+Every cleaning step kept all 3{,}600{,}000 rows (Table~\ref{tab:prep}). The dataset has no missing
+fields, no invalid labels and no exact duplicates. The IQR bounds came out at 1 to 1{,}096 characters
+($Q_1 = 206$, $Q_3 = 562$), and because the source already cuts reviews off at around 1{,}000
+characters, nothing fell outside them. The text cleaning, on the other hand, changed every review
+(Table~\ref{tab:examples}). The whole job took 366~s on one machine, close to 9{,}800 reviews a second.
+
+\subsection{Model selection}
+Table~\ref{tab:selection} and Fig.~\ref{fig:selection} show the validation scores. All six linear
+models land within 0.001 F1 of each other. The linear SVM with $\lambda = 10^{-4}$ was highest at
+0.8477, so it was chosen. Naive Bayes trails at 0.8009. Its AUC of 0.537 should be ignored: Spark's
+evaluator is handed naive Bayes' raw log-probability, which does not rank reviews in a meaningful way,
+so only its accuracy and F1 can be compared.
+
+\begin{table}[t]
+\caption{Model selection on the validation split (71{,}522 reviews)}
+\label{tab:selection}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}Ycccr@{}}
+\toprule
+Model ($\lambda$) & Acc. & F1 & AUC & Fit (s) \\
+\midrule
+Log. regression ($10^{-6}$) & 0.8466 & 0.8472 & 0.9184 & 12.1 \\
+Log. regression ($10^{-5}$) & 0.8466 & 0.8472 & 0.9184 & 6.6 \\
+Log. regression ($10^{-4}$) & 0.8466 & 0.8472 & 0.9184 & 5.7 \\
+Linear SVM ($10^{-6}$) & 0.8469 & 0.8475 & 0.9183 & 16.7 \\
+Linear SVM ($10^{-5}$) & 0.8464 & 0.8471 & 0.9183 & 15.9 \\
+\textbf{Linear SVM ($\mathbf{10^{-4}}$)} & \textbf{0.8471} & \textbf{0.8477} & 0.9184 & 14.9 \\
+Naive Bayes & 0.8015 & 0.8009 & n/a & 1.1 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{04_model_selection.png}
+\caption{Validation F1 for each candidate model.}
+\label{fig:selection}
+\end{figure}
+
+\subsection{Test results}
+Retraining the chosen SVM on all 3.6 million reviews took 37~s; the whole training job, including
+selection and testing, took 172~s. Table~\ref{tab:test} gives the results on the 400{,}000 test
+reviews, and Figs.~\ref{fig:cm} and~\ref{fig:roc} show the confusion matrix and ROC curve. The
+mistakes are close to evenly split: 28{,}806 false positives and 26{,}288 false negatives. On a 5\%
+sample of its own training data the model scores 0.8657, only 0.34 points above its test score, so it
+is not overfitting. The earlier 20-iteration run scored 0.8622 on the test set, essentially the same.
+
+\begin{table}[t]
+\caption{Results on the held-out test set (400{,}000 reviews)}
+\label{tab:test}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}Yr@{}}
+\toprule
+Metric & Value \\
+\midrule
+Accuracy & 0.8623 \\
+Precision (positive) & 0.8578 \\
+Recall (positive) & 0.8686 \\
+F1 & 0.8631 \\
+AUC & 0.9323 \\
+TN / FP / FN / TP & 171{,}194 / 28{,}806 / 26{,}288 / 173{,}712 \\
+Accuracy on 5\% of training data & 0.8657 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\columnwidth]{05_confusion_matrix.png}
+\caption{Confusion matrix on the held-out test set.}
+\label{fig:cm}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\columnwidth]{06_roc.png}
+\caption{ROC curve on the held-out test set (AUC 0.932).}
+\label{fig:roc}
+\end{figure}
+
+\subsection{Streaming}
+All 20{,}000 reviews we sent ended up in MongoDB, with 20{,}000 different ids, so nothing was lost or
+written twice. One of the stored rows was the CSV header, sent by the producer before we fixed it; the
+evaluator leaves it out. On the other 19{,}999 reviews, the live accuracy was 0.8613 and the F1 0.8658
+(Table~\ref{tab:stream}).
+
+Across the 118 batches, the median throughput was 786 reviews per second and the overall rate 706
+(Fig.~\ref{fig:stream}). The spread, from 10 to 1{,}266, comes from the edges of the run. The first
+and last batches are only partly full. The second and third batches are large because they catch up
+on the reviews that piled up while the job was starting. After that, batch sizes settle at whatever
+the producer is sending.
+
+\begin{table}[t]
+\caption{Live streaming test (Kafka $\rightarrow$ Spark $\rightarrow$ MongoDB)}
+\label{tab:stream}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}Yr@{}}
+\toprule
+Measure & Value \\
+\midrule
+Producer rate & 500 reviews/s \\
+Reviews stored / distinct ids & 20{,}000 / 20{,}000 \\
+Accuracy / F1 (19{,}999 reviews) & 0.8613 / 0.8658 \\
+Batches & 118 \\
+Median batch throughput & 786 reviews/s \\
+Overall throughput & 706 reviews/s \\
+Lowest / highest batch & 10 / 1{,}266 reviews/s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{07_stream_throughput.png}
+\caption{Throughput of each batch while streaming at 500 reviews per second.}
+\label{fig:stream}
+\end{figure}
+
+\subsection{Did we meet the objectives?}
+Table~\ref{tab:objectives} puts each objective next to the measured result. All four were met.
+
+\begin{table}[t]
+\caption{Objectives against measured results}
+\label{tab:objectives}
+\centering
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}p{0.45cm}YYc@{}}
+\toprule
+& Target & Measured & Met \\
+\midrule
+O1 & Accuracy and F1 $\ge 0.85$ on the 400k test set & Accuracy 0.8623, F1 0.8631 & Yes \\
+O2 & All 3.6M rows on one machine, each job under 10 min & Preprocessing 366~s, training 172~s & Yes \\
+O3 & Keep up with 500/s, nothing lost or doubled, within 1 point & Median 786/s, 20{,}000 of 20{,}000 distinct, 0.1 points lower & Yes \\
+O4 & One-command setup, every number saved & \texttt{docker compose up}; 5 JSON reports & Yes \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%======================================================================
+\section{Discussion}
+%======================================================================
+
+\subsection{What the results mean}
+\textbf{The choice of linear model hardly matters.} Logistic regression and the SVM are within 0.001 F1
+of each other at every setting we tried. That gap is smaller than what a different random split would
+probably produce, so we are not claiming the SVM is better. It simply came out on top. The practical
+lesson is that, with these features, time is better spent improving the features than tuning the
+classifier.
+
+\textbf{The features set the ceiling.} Training for 100 iterations instead of 20, and on ten times more
+data than the selection sample, each moved test accuracy by less than 0.1 points. Single-word features
+throw away word order, so a phrase like \emph{not good} becomes \emph{not} and \emph{good}, and
+\emph{good} pulls the wrong way. The errors are spread evenly between the two classes, which suggests
+the model is not leaning towards either one; it is limited by what the features can capture. Word
+pairs (bigrams), a bigger hash space, or the deep models reported on this dataset \cite{zhang2015} are
+the obvious next steps.
+
+\textbf{Batch and live results agree.} Live accuracy on 19{,}999 reviews was within 0.1 points of the
+offline accuracy on 400{,}000. Because the stream uses the very same pipeline, cleaning included,
+there is no second implementation that could slowly drift apart from the first. For us this was the
+most valuable result of the project, more than any single accuracy figure.
+
+\textbf{We know the stream keeps up, not how fast it can go.} A median of 786 reviews per second
+against an input of 500 shows there is spare capacity, even on two cores of a laptop. It does not tell
+us the maximum rate. Finding that would need a test that raises the producer rate step by step until
+the stream falls behind.
+
+\textbf{A filter that removes nothing can still be the right filter.} The missing-value, duplicate and
+outlier steps kept every row. That reflects a clean, curated benchmark, not wasted work: on raw
+scraped reviews the same steps would matter, and on the 100{,}000-review sample we used while
+developing, the label check did remove one bad row. We report the zeros rather than hide them.
+
+\subsection{Contribution to the community}
+\textbf{An open, reproducible project.} Everything is public under the MIT licence: the Docker Compose
+setup, the Spark, Kafka and MapReduce code, the tests, the notebook and the JSON files behind every
+number and chart in this paper. Anyone with Docker and about 8~GB of free memory can start the system
+with \texttt{docker compose up} and repeat each step using the commands in the README. We hope it is
+useful to other students who want one working example that connects HDFS, Spark, Kafka and a
+database, instead of a set of separate tutorials.
+
+\textbf{Pieces others can reuse.} Three parts work on their own. The streaming job accepts any saved
+Spark pipeline that reads \texttt{text} and writes \texttt{prediction}, so someone else can plug in
+their own text classifier. The Kafka producer turns any CSV file into a stream at a chosen rate. And
+the stream evaluator checks completeness, duplicates, accuracy and speed together. Most streaming
+demos report only speed, but a throughput figure means little unless you also know that nothing was
+dropped or counted twice.
+
+\textbf{Honest reporting.} We include the results that did not go our way: filters that removed
+nothing, an AUC that does not apply to naive Bayes, a longer training run that did not help, and a
+bug in the producer along with its fix. Those details are often left out of reports, and they are
+exactly what saves the next team from repeating the same mistakes.
+
+\textbf{Who could use this.} A marketplace or a seller dashboard could use the pipeline to flag
+products whose share of negative reviews is climbing, so someone looks at a possible defect within
+minutes instead of the next day. Because the model is linear, each decision can be explained by the
+words that pushed it one way or the other, which matters when a flag affects someone's business.
+
+\textbf{Ethics.} Four points deserve attention. \emph{Privacy:} the dataset has no reviewer identities,
+and we store only the review id, text, label and prediction, behind a password and a restricted user.
+\emph{Bias:} the data leans heavily towards books, films and music, and the labels come from star
+ratings. The model may do worse on other product types, on sarcasm and on non-native English, so it
+should not be used to judge individual reviewers or sellers without a person checking. \emph{Misuse:}
+a sentiment model could in principle be used to tune fake reviews until they pass as genuine. We
+release a classifier, not a text generator, and we recommend using it for monitoring rather than for
+automatic penalties. \emph{Licensing:} the data is a public research benchmark
+\cite{zhang2015,mcauley2013} used here for academic work only; we share code and summary results,
+not the reviews themselves.
+
+\subsection{Limitations}
+All our measurements come from one machine. They show that the design works and fits on modest
+hardware, not how it behaves across many nodes. HDFS ran with a replication factor of 1, so it had no
+fault tolerance. The streaming test replays test data instead of live reviews, and covers 20{,}000
+reviews at a single rate. Writes to MongoDB are plain inserts, so delivery is at-least-once; our run had no
+restart, but a production version should upsert on the review id so a replayed batch cannot create
+duplicates. The model ignores the review title, which probably carries useful signal, and it uses
+single words only.
+
+%======================================================================
+\section{Conclusion}
+%======================================================================
+
+We built a sentiment analysis pipeline for Amazon reviews that runs the same Spark pipeline over 3.6
+million reviews in batch and over a live Kafka stream. A linear SVM on hashed TF-IDF features reached
+86.23\% accuracy and an AUC of 0.932 on 400{,}000 reviews it had never seen. In streaming it stored
+every review exactly once, kept up with 500 reviews per second, and matched the offline accuracy
+within 0.1 points, all on a single laptop. We met all four objectives we set at the start, and the
+code, tests and results are public.
+
+The results also point to what comes next. Accuracy is held back by single-word features, so adding
+word pairs, the review title and a larger feature space is the first thing we would try. Running on
+several machines, with HDFS replication and more Kafka partitions, would turn our single-machine
+numbers into a real scaling study, and a rising-rate test would find the stream's top speed. Finally,
+a simple dashboard on top of MongoDB would turn the pipeline into something a seller or a moderator
+could use every day.
+
+\section*{Acknowledgment}
+We thank Dr.\ Ibrahim Zaghloul and the CSCI461 teaching assistants at Nile University for the lectures
+and lab material this project builds on.
+
+%======================================================================
+\begin{thebibliography}{99}
+
+\bibitem{emc2015}
+EMC Education Services, \emph{Data Science and Big Data Analytics: Discovering, Analyzing,
+Visualizing and Presenting Data}. Indianapolis, IN, USA: Wiley, 2015.
+
+\bibitem{zhang2015}
+X. Zhang, J. Zhao, and Y. LeCun, ``Character-level convolutional networks for text classification,''
+in \emph{Advances in Neural Information Processing Systems 28 (NeurIPS)}, 2015, pp. 649--657.
+[Online]. Available: \url{https://arxiv.org/abs/1509.01626}
+
+\bibitem{mcauley2013}
+J. McAuley and J. Leskovec, ``Hidden factors and hidden topics: Understanding rating dimensions with
+review text,'' in \emph{Proc. 7th ACM Conf. Recommender Systems (RecSys)}, 2013, pp. 165--172,
+doi: 10.1145/2507157.2507163.
+
+\bibitem{pang2002}
+B. Pang, L. Lee, and S. Vaithyanathan, ``Thumbs up? Sentiment classification using machine learning
+techniques,'' in \emph{Proc. Conf. Empirical Methods in Natural Language Processing (EMNLP)}, 2002,
+pp. 79--86, doi: 10.3115/1118693.1118704.
+
+\bibitem{liu2012}
+B. Liu, \emph{Sentiment Analysis and Opinion Mining}. San Rafael, CA, USA: Morgan \& Claypool, 2012,
+doi: 10.2200/S00416ED1V01Y201204HLT016.
+
+\bibitem{joachims1998}
+T. Joachims, ``Text categorization with support vector machines: Learning with many relevant
+features,'' in \emph{Proc. 10th European Conf. Machine Learning (ECML)}, 1998, pp. 137--142,
+doi: 10.1007/BFb0026683.
+
+\bibitem{dean2008}
+J. Dean and S. Ghemawat, ``MapReduce: Simplified data processing on large clusters,''
+\emph{Commun. ACM}, vol. 51, no. 1, pp. 107--113, 2008, doi: 10.1145/1327452.1327492.
+
+\bibitem{shvachko2010}
+K. Shvachko, H. Kuang, S. Radia, and R. Chansler, ``The Hadoop distributed file system,'' in
+\emph{Proc. IEEE 26th Symp. Mass Storage Systems and Technologies (MSST)}, 2010, pp. 1--10,
+doi: 10.1109/MSST.2010.5496972.
+
+\bibitem{zaharia2016}
+M. Zaharia \emph{et al.}, ``Apache Spark: A unified engine for big data processing,''
+\emph{Commun. ACM}, vol. 59, no. 11, pp. 56--65, 2016, doi: 10.1145/2934664.
+
+\bibitem{meng2016}
+X. Meng \emph{et al.}, ``MLlib: Machine learning in Apache Spark,'' \emph{J. Mach. Learn. Res.},
+vol. 17, no. 34, pp. 1--7, 2016.
+
+\bibitem{weinberger2009}
+K. Weinberger, A. Dasgupta, J. Langford, A. Smola, and J. Attenberg, ``Feature hashing for large
+scale multitask learning,'' in \emph{Proc. 26th Int. Conf. Machine Learning (ICML)}, 2009,
+pp. 1113--1120, doi: 10.1145/1553374.1553516.
+
+\bibitem{salton1988}
+G. Salton and C. Buckley, ``Term-weighting approaches in automatic text retrieval,''
+\emph{Inf. Process. Manage.}, vol. 24, no. 5, pp. 513--523, 1988,
+doi: 10.1016/0306-4573(88)90021-0.
+
+\bibitem{kreps2011}
+J. Kreps, N. Narkhede, and J. Rao, ``Kafka: A distributed messaging system for log processing,'' in
+\emph{Proc. 6th Int. Workshop on Networking Meets Databases (NetDB)}, Athens, Greece, 2011.
+
+\bibitem{armbrust2018}
+M. Armbrust \emph{et al.}, ``Structured streaming: A declarative API for real-time applications in
+Apache Spark,'' in \emph{Proc. ACM SIGMOD Int. Conf. Management of Data}, 2018, pp. 601--613,
+doi: 10.1145/3183713.3190664.
+
+\end{thebibliography}
+
+\appendix
+\section*{Reproducing the results}
+The repository README has every command in full. In short:
+\begin{lstlisting}[language=bash, caption={Commands to rebuild the results.}]
+cp .env.example .env          # set your own passwords
+docker compose up -d --build  # HDFS, Spark, Kafka, ZooKeeper, MongoDB
+bash data/download.sh && bash scripts/hdfs_load.sh data/raw/amazon_review_sa_binary_csv
+bash scripts/run_mapreduce.sh      # -> results/mapreduce/
+spark-submit spark/preprocess.py  # -> results/preprocess_report.json
+spark-submit spark/analytics.py   # -> results/analytics.json
+spark-submit spark/train.py       # -> results/train_report.json
+spark-submit spark/stream_predict.py --model hdfs://namenode:9000/models/sentiment
+python kafka/producer.py --csv data/raw/amazon_review_sa_binary_csv/test.csv \
+    --rate 500 --limit 20000
+python scripts/stream_eval.py     # -> results/stream_report.json
+\end{lstlisting}
+
+\end{document}
