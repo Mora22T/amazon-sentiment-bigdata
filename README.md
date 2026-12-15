@@ -28,7 +28,19 @@ Hadoop, Spark and Kafka pipeline for binary sentiment classification of Amazon r
 | ZooKeeper / Kafka | confluentinc/cp 7.5.3 | Kafka 9092 (host), `kafka:29092` (containers) |
 | MongoDB | mongo:7 (auth on) | 27017 |
 
-Security: Mongo runs with auth; a least-privilege `sentiment_app` user (readWrite on `sentiment` only) is created by `docker/mongo-init.sh`. Credentials live in `.env` (git-ignored). The stream stores only review id, label, text and prediction. HDFS permissions are Member B's section.
+Security: Mongo runs with auth; a least-privilege `sentiment_app` user (readWrite on `sentiment` only) is created by `docker/mongo-init.sh`. Credentials live in `.env` (git-ignored). The stream stores only review id, label, text and prediction. HDFS permissions are covered in Hamza Salah Mohamed's section below.
+
+## Infrastructure and streaming (Omar Tarek Amer)
+
+- **Stack:** `docker-compose.yml` runs seven services: HDFS namenode and datanode, Spark master and worker, ZooKeeper, Kafka and MongoDB. One `docker compose up -d --build` starts everything the same way on every machine.
+- **Spark image:** `docker/spark/Dockerfile` builds on apache/spark 3.5.3 and adds numpy, pymongo and the Kafka connector jars, so batch jobs, the stream and the evaluator all run from one image.
+- **MongoDB security:** auth is on. `docker/mongo-init.sh` creates `sentiment_app`, a user that can only read and write the `sentiment` database. Passwords live in an untracked `.env`; the repo ships only `.env.example`.
+- **Kafka producer:** `kafka/producer.py` replays a CSV into a topic at a fixed `--rate`. It skips the CSV header (a bug found during the live run and fixed), and `--limit` counts reviews actually sent.
+- **Streaming job:** `spark/stream_predict.py` reads the topic with Structured Streaming, applies any saved `PipelineModel` that reads `text` and writes `prediction`, and writes each micro-batch to MongoDB. It caps batches at 2,000 offsets, checkpoints its Kafka position, and logs rows and rows/s per batch.
+- **Stub model:** `spark/make_stub_model.py` saves a clearly marked placeholder with the same contract, so the stream was built and tested before the real model existed.
+- **Stream evaluation (with Abdelrahman Bassem Mohamed):** `scripts/stream_eval.py` checks stored versus distinct ids, accuracy against the true labels, and per-batch throughput. Results are in Abdelrahman's section below.
+- **Repo setup:** MIT licence, `.gitignore` (no data or secrets committed), LF line endings, branch-per-feature rules and the issue list in `docs/ISSUES.md`, plus the architecture and run sections of this README.
+- **Tests:** `tests/test_producer.py` covers CSV parsing, header skipping and `--limit`.
 
 ## Run
 
@@ -57,9 +69,9 @@ Swap in the real model: `stream_predict.py --model hdfs://namenode:9000/models/<
 Note: Kaggle labels are 1 (negative) and 2 (positive); the stub maps them to 0/1.
 
 ## Measured so far (stub model, synthetic data)
-Smoke test only, not a result for the paper: 1,000 synthetic rows replayed at 200 rows/s; the stream wrote all 1,000 to Mongo; the largest micro-batch (999 rows) reported 648 rows/s write throughput on a single-worker laptop setup. Superseded by the real-model results in the Member C section below.
+Smoke test only, not a result for the paper: 1,000 synthetic rows replayed at 200 rows/s; the stream wrote all 1,000 to Mongo; the largest micro-batch (999 rows) reported 648 rows/s write throughput on a single-worker laptop setup. Superseded by the real-model results in Abdelrahman Bassem Mohamed's section below.
 
-## Batch pipeline (Member B): data, preprocessing, analytics
+## Batch pipeline (Hamza Salah Mohamed): data, preprocessing, analytics
 
 Data: `data/download.sh` fetches the Kaggle binary reviews; `scripts/hdfs_load.sh` copies `train.csv` (3.6M rows) and `test.csv` into HDFS `/data/raw`. HDFS permissions: `/data` and `/models` are mode 750 (owner rwx, group r-x, others none), so raw reviews are not world-readable. Spark must therefore run as the HDFS owner (`HADOOP_USER_NAME=root` on this dev cluster); running as the image's `spark` user fails with `Permission denied`.
 
@@ -85,12 +97,12 @@ Analytics (`results/analytics.json`, Spark SQL with `ROW_NUMBER() OVER (PARTITIO
 
 Tests: `tests/test_preprocess.py` and `tests/test_analytics.py` need PySpark. They skip themselves when it is missing, so a green run with "skipped" means they did not run. In the Spark image, add `/opt/spark/python` and the py4j zip to `PYTHONPATH` and `pip install pytest`.
 
-## Training, evaluation and results (Member C)
+## Training, evaluation and results (Abdelrahman Bassem Mohamed)
 
 `spark/train.py` selects a model, trains it on all 3.6M cleaned reviews and evaluates it once on the held-out `test.csv` (400,000 reviews, never used for selection). It saves a full `PipelineModel` (the preprocessing stages plus the classifier) to `hdfs:///models/sentiment`: it reads the raw column `text` and outputs `prediction`, which is the contract `stream_predict.py` expects.
 
 ```bash
-# same Docker run as preprocessing (see the Member B section), with spark/train.py
+# same Docker run as preprocessing (see Hamza Salah Mohamed's section), with spark/train.py
 ... spark-submit --master "local[4]" --driver-memory 4g --conf spark.sql.shuffle.partitions=32 \
     spark/train.py --report results/train_report.json
 # stream the real model (use --model, a fresh topic and collection)
