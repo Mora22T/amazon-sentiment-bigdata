@@ -1,0 +1,5 @@
+Found 1 items
+-rw-r--r--   3 root supergroup   44504164 2026-12-15 18:04 /project/mr/input/train_100k.csv
+Found 2 items
+-rw-r--r--   3 root supergroup          0 2026-12-15 18:06 /project/mr/output/_SUCCESS
+-rw-r--r--   3 root supergroup    2068311 2026-12-15 18:06 /project/mr/output/part-00000
