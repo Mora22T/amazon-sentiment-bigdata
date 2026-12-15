@@ -2,7 +2,7 @@
 
 Hadoop, Spark and Kafka pipeline for binary sentiment classification of Amazon reviews (CSCI461, Nile University). MIT licensed.
 
-> Sections below cover infra and streaming (Member A). Preprocessing, training and results sections are added by Members B and C.
+> Paper (IEEE format): `paper/main.tex`, compiled to `paper/main.pdf`. For Overleaf: New Project > Upload Project > `paper/overleaf.zip`.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://sp
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 /opt/app/spark/stream_predict.py
 # terminal 2: replay rows at 200 rows/s
 pip install kafka-python
-python kafka/producer.py --csv data/test.csv --rate 200 --limit 5000
+python kafka/producer.py --csv data/raw/amazon_review_sa_binary_csv/test.csv --rate 200 --limit 5000
 ```
 
 Git Bash on Windows rewrites `/opt/...` paths: run `export MSYS_NO_PATHCONV=1` first.
@@ -78,6 +78,8 @@ Memory: Docker Desktop had about 7.7 GB here. A 6 GB driver was killed by the ke
 Cleaning steps (counts in `results/preprocess_report.json`): drop null/empty label or text, drop invalid labels, drop duplicate (title + text), drop review-length outliers by IQR, then lower-case, strip HTML, punctuation and escaped newlines, tokenise, remove stop words and build hashed TF-IDF features (16,384 dims).
 
 Measured on the full training set (3.6M reviews, single node, 366 s): every stage kept 3,600,000 rows and the classes are balanced at 1,800,000 each. The IQR length bounds are 1 to 1,096 characters (Q1 206, Q3 562) and Kaggle reviews are capped near 1,000 characters, so the filter removed nothing on this dataset. The before/after evidence is the text-normalisation examples in the report.
+
+MapReduce baseline: `bash scripts/run_mapreduce.sh` runs `mapreduce/mapper.py` and `reducer.py` as a Hadoop Streaming job on a YARN cluster (the course lab compose: `namenode`, `resourcemanager`, `nodemanager`). It counts words per class on `data/sample/train_100k.csv`. The NodeManager image has no Python, so the script ships a standalone CPython build to the tasks with `-archives`. Output, job log and HDFS listing go to `results/mapreduce/`. Local check without Hadoop: `python mapreduce/mapper.py < data/sample/train_100k.csv | sort | python mapreduce/reducer.py`. Measured run (`job_1797356101013_0001`, YARN, 2 maps + 1 reduce, 28 s): 100,001 input lines, 7,728,867 map output pairs, 139,541 distinct class-word counts; details in `results/mapreduce/summary.json`.
 
 Analytics (`results/analytics.json`, Spark SQL with `ROW_NUMBER() OVER (PARTITION BY label ...)`): mean review length is 38.3 tokens for negative and 36.1 for positive reviews (median 34 and 31); the top terms per class are listed in the file.
 
@@ -113,13 +115,13 @@ python scripts/stream_eval.py --log stream.log --collection predictions_eval --r
 
 Accuracy on a 5% sample of the training data is 0.8657, so the model is not overfitting. The refit on 3.6M rows took 37 s and the whole job 172 s (single node, 4 GB driver). A first run with 20 iterations is kept in `results/train_report_baseline_iter20.json`; its test accuracy (0.8622) is the same, so more iterations did not help. **Limitation:** the ceiling is the feature space (16,384 hashed unigram TF-IDF features). Bigrams or more features would likely help; that needs a new preprocessing run and was not done.
 
-**Streaming with the real model** (`results/stream_report.json`). 20,000 test reviews replayed live at 500 rows/s through Kafka, the saved pipeline and MongoDB on one node (`local[2]`, 2 GB driver). All 20,000 were stored with distinct ids. Accuracy 0.8613 and F1 0.8658 on the 19,999 real reviews, which matches the offline result. Throughput, taken from the per-micro-batch log (rows divided by count plus write time): median 786 rows/s, overall 706 rows/s over 118 micro-batches, range 10 to 1,266 (the first and last batches are partial). The stream kept up with the 500 rows/s producer; this does not measure the maximum rate it could sustain. One row was the CSV header replayed by the producer, a bug since fixed (`fix/producer-skip-header`); `stream_eval.py` excludes such rows and reports them as `ignored_rows`.
+**Streaming with the real model** (`results/stream_report.json`). 20,000 test reviews replayed live at 500 rows/s through Kafka, the saved pipeline and MongoDB on one node (`local[2]`, 2 GB driver). All 20,000 were stored with distinct ids. Accuracy 0.8613 and F1 0.8658 on the 19,999 real reviews, which matches the offline result. Throughput, taken from the per-micro-batch log (rows divided by count plus write time): median 786 rows/s, overall 706 rows/s over 118 micro-batches, range 10 to 1,266 (the first and last batches are partial). The stream kept up with the 500 rows/s producer; this does not measure the maximum rate it could sustain. One row was the CSV header replayed by the producer, a bug since fixed (`fix/producer-skip-header`); `stream_eval.py` excludes such rows and reports them as `ignored_rows`. Delivery to Mongo is at-least-once: Spark checkpoints Kafka offsets, but a crash in the middle of a micro-batch makes that batch run again on restart and its rows are inserted twice. This run had no restart, so its 20,000 distinct ids stand; `stream_eval.py` reports `stored_rows` and `distinct_ids` side by side so duplicates would show. Making writes idempotent (upsert on `id`) is the fix if restarts matter.
 
 **Notebook.** `notebooks/results.ipynb` reads the JSON reports in `results/` and draws the charts (saved to `results/figures/`).
 
 ## Team and ownership
 | Member | Owns |
 |---|---|
-| A | docker-compose, Kafka producer, streaming job, Mongo auth, repo setup |
-| B | data download, MapReduce baseline, preprocessing, analytics |
-| C | training, evaluation, notebook, results |
+| A, Omar Tarek Amer | docker-compose, Kafka producer, streaming job, Mongo auth, repo setup |
+| B, Hamza Salah Mohamed | data download, MapReduce baseline, preprocessing, analytics |
+| C, Abdelrahman Bassem Mohamed | training, evaluation, notebook, results |
