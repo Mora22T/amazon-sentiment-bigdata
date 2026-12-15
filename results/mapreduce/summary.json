@@ -1,0 +1,110 @@
+{
+  "job_id": "job_1797356101013_0001",
+  "yarn_application": "application_1797356101013_0001",
+  "name": "sentiment-wordcount-per-class",
+  "final_status": "SUCCEEDED",
+  "elapsed_seconds": 28.0,
+  "input": "hdfs:///project/mr/input/train_100k.csv (100,000 reviews + header line)",
+  "counters": {
+    "Map input records": 100001,
+    "Map output records": 7728867,
+    "Reduce output records": 139541,
+    "Launched map tasks": 2,
+    "Launched reduce tasks": 1,
+    "CPU time spent": 16510
+  },
+  "words_emitted": {
+    "neg": 3916380,
+    "pos": 3812487
+  },
+  "distinct_words": {
+    "neg": 67461,
+    "pos": 72080
+  },
+  "top10_all_words": {
+    "neg": [
+      [
+        "the",
+        205307
+      ],
+      [
+        "i",
+        120058
+      ],
+      [
+        "and",
+        98002
+      ],
+      [
+        "to",
+        95768
+      ],
+      [
+        "a",
+        93972
+      ],
+      [
+        "it",
+        89840
+      ],
+      [
+        "of",
+        77231
+      ],
+      [
+        "this",
+        75920
+      ],
+      [
+        "is",
+        66478
+      ],
+      [
+        "in",
+        45007
+      ]
+    ],
+    "pos": [
+      [
+        "the",
+        194522
+      ],
+      [
+        "and",
+        115379
+      ],
+      [
+        "i",
+        104400
+      ],
+      [
+        "a",
+        100618
+      ],
+      [
+        "to",
+        90603
+      ],
+      [
+        "it",
+        85546
+      ],
+      [
+        "of",
+        83794
+      ],
+      [
+        "is",
+        75116
+      ],
+      [
+        "this",
+        72617
+      ],
+      [
+        "in",
+        49878
+      ]
+    ]
+  }
+}
