@@ -382,7 +382,8 @@ cluster (Hadoop 3.2.1). The mapper reads each review and emits the key \texttt{<
 count of 1; the reducer adds the counts up. It skips the header line and any broken rows. The YARN
 worker image has no Python installed, so instead of changing the containers we shipped a standalone
 Python build to the tasks through Hadoop's distributed cache (the \texttt{-archives} option). The
-input was a 100{,}000-review sample of the training file stored in HDFS. Both scripts have unit
+input was a development sample made from the first 100{,}000 lines of the training file
+(99{,}999 reviews), stored in HDFS. Both scripts have unit
 tests, and the whole run is one script in the repository.
 
 \subsection{Data preprocessing}
@@ -584,7 +585,7 @@ books, films and music.
 
 \subsection{MapReduce baseline}
 The job (\texttt{job\_1797356101013\_0001}, Fig.~\ref{fig:yarn}) finished successfully in 28~s of wall time with two map
-tasks and one reduce task. It read 100{,}001 lines (the sample plus its header), emitted 7{,}728{,}867
+tasks and one reduce task. It read 100{,}001 lines (99{,}999 reviews plus two header lines), emitted 7{,}728{,}867
 \texttt{(class word, 1)} pairs and wrote 139{,}541 distinct class--word counts back to HDFS. Negative
 reviews produced 3.92 million words against 3.81 million for positive ones, even though the sample
 holds fewer negative reviews (48{,}732 against 51{,}267). That matches what Spark found on the full
@@ -600,7 +601,7 @@ later learns to weigh.
 \end{figure}
 
 \begin{table}[t]
-\caption{Selected word counts from the MapReduce job (100{,}000-review sample)}
+\caption{Selected word counts from the MapReduce job (99{,}999-review sample)}
 \label{tab:mr}
 \centering
 \scriptsize
@@ -793,8 +794,8 @@ the stream falls behind.
 
 \textbf{A filter that removes nothing can still be the right filter.} The missing-value, duplicate and
 outlier steps kept every row. That reflects a clean, curated benchmark, not wasted work: on raw
-scraped reviews the same steps would matter, and on the 100{,}000-review sample we used while
-developing, the label check did remove one bad row. We report the zeros rather than hide them.
+scraped reviews the same steps would matter, and on the development sample the label check did
+remove one row: a second copy of the header line inside the file. We report the zeros rather than hide them.
 
 \subsection{Contribution to the community}
 \textbf{An open, reproducible project.} Everything is public under the MIT licence: the Docker Compose
