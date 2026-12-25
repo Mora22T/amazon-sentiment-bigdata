@@ -3,6 +3,60 @@
   "output": "hdfs:///data/clean/reviews",
   "pipeline": "hdfs:///models/preproc",
   "num_features": 16384,
+  "raw_inspection": {
+    "schema": [
+      {
+        "name": "label",
+        "type": "string",
+        "nullable": true
+      },
+      {
+        "name": "title",
+        "type": "string",
+        "nullable": true
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "nullable": true
+      }
+    ],
+    "column_stats": {
+      "label": {
+        "non_null": 3600000,
+        "nulls": 0,
+        "approx_distinct": 2,
+        "min_chars": 1,
+        "mean_chars": 1.0,
+        "stddev_chars": 0.0,
+        "max_chars": 1
+      },
+      "title": {
+        "non_null": 3599923,
+        "nulls": 77,
+        "approx_distinct": 2592169,
+        "min_chars": 1,
+        "mean_chars": 24.51,
+        "stddev_chars": 14.02,
+        "max_chars": 139
+      },
+      "text": {
+        "non_null": 3600000,
+        "nulls": 0,
+        "approx_distinct": 3445212,
+        "min_chars": 4,
+        "mean_chars": 405.14,
+        "stddev_chars": 234.27,
+        "max_chars": 1010
+      }
+    }
+  },
+  "output_schema": {
+    "label": "double",
+    "clean": "string",
+    "words": "array<string>",
+    "features": "vector"
+  },
   "steps": [
     {
       "step": "raw rows",
@@ -54,5 +108,5 @@
       "after": "one of these songs played as background music on a youtube video of some kind of gymnastic or dance feat out of russia i hunted down the melody read the english lyrics then decided to see what else wa"
     }
   ],
-  "seconds": 366.2
+  "seconds": 322.3
 }

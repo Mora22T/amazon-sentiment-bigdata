@@ -63,6 +63,15 @@ def test_filter_rows_counts(spark, csv_path):
     assert {r["label"] for r in df.select("label").distinct().collect()} == {0.0, 1.0}
 
 
+def test_inspect_columns(spark, csv_path):
+    got = preprocess.inspect_columns(preprocess.read_csv(spark, csv_path).toDF("label", "title", "text"))
+    assert [(c["name"], c["type"]) for c in got["schema"]] == [(c, "string") for c in ("label", "title", "text")]
+    stats = got["column_stats"]
+    assert stats["label"]["non_null"] == 100 and stats["label"]["nulls"] == 0
+    assert stats["text"]["nulls"] == 5  # Spark reads the 5 empty texts as null
+    assert stats["text"]["max_chars"] == 5000  # "word " * 1000
+
+
 def test_pipeline_cleans_and_vectorizes(spark, csv_path):
     df = preprocess.filter_rows(preprocess.read_csv(spark, csv_path), [])
     n = 64

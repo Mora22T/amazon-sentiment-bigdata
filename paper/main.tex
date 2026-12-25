@@ -65,8 +65,8 @@ A.Mohamed2332@nu.edu.eg}
 People leave far more product reviews than anyone can read, and the useful signal in them, whether
 customers are happy or not, fades quickly if nobody looks. We built a pipeline that labels Amazon
 reviews as positive or negative, both over the full archive and as new reviews arrive. Reviews are
-stored in HDFS, cleaned and turned into TF-IDF features with Apache Spark, and used to compare five
-classifiers in Spark MLlib. The best one, a linear support vector machine, is saved together with the
+stored in HDFS, cleaned and turned into TF-IDF features with Apache Spark, and used to compare three
+kinds of classifier (seven configurations) in Spark MLlib. The best one, a linear support vector machine, is saved together with the
 cleaning steps as a single Spark pipeline. A Spark Structured Streaming job loads that same pipeline,
 reads reviews from Apache Kafka and writes predictions to MongoDB. On 400{,}000 reviews that were
 never used during development, the model scores 86.23\% accuracy, an F1 of 0.863 and an AUC of
@@ -134,8 +134,8 @@ or user IDs, which keeps the privacy risk low.
 \begin{enumerate}
   \item A containerised Hadoop, Spark, Kafka and MongoDB pipeline in which batch and streaming
   share one saved Spark pipeline, so the cleaning used in training is exactly the cleaning used live.
-  \item A comparison of five classifiers on 3.6 million reviews, with model selection kept strictly
-  apart from the final test.
+  \item A comparison of three kinds of classifier in seven configurations on a 10\% sample, with the
+  winner retrained on all 3.6 million reviews and model selection kept strictly apart from the final test.
   \item A streaming test that checks completeness, duplicates and accuracy, not only speed.
   \item An open-source release with the scripts, tests and result files behind every number here.
 \end{enumerate}
@@ -392,6 +392,12 @@ Preprocessing is a single Spark job over all 3.6 million training reviews. After
 how many rows are left, and saves those counts to \texttt{preprocess\_report.json}
 (Table~\ref{tab:prep}).
 
+\textbf{Inspecting the data.} Before filtering anything, the job prints the schema, data types and basic
+statistics of each raw column (missing values, approximate distinct values, and minimum, mean, standard
+deviation and maximum length) and saves them in the same report. All three columns are read as strings.
+Labels and review texts are never missing; 77 titles are, but the model does not use the title. Review
+texts run from 4 to 1{,}010 characters, with a mean of 405.1 and a standard deviation of 234.3.
+
 \textbf{Missing data.} We drop rows where the label or the text is missing, or where the text is empty
 once spaces are trimmed. There is no sensible way to fill in a missing review, so dropping is the
 honest option.
@@ -423,6 +429,15 @@ One decision mattered more than the rest: the cleaning step is part of the saved
 \texttt{SQLTransformer}, not a separate script (Listing~\ref{lst:pipeline}). Because the stream loads
 the same pipeline, a review coming through Kafka is cleaned by exactly the same rules as the training
 data. There is no second copy of the cleaning code that could quietly drift.
+
+\textbf{What is shared with the test data, and what is not.} The text cleaning, tokenising, stop-word
+removal, hashing and IDF weights are fitted on the training data only and then applied unchanged to the
+test set and the stream. The duplicate and IQR length filters are different: they choose which rows the
+model learns from, so they run on the training data only. From the test file we drop only rows that
+cannot be scored, meaning those with an invalid label or empty text. Removing long or repeated reviews
+from the test set would change the benchmark, could make the scores look better than they are, and would
+not match live use, where every review that arrives needs a prediction. In this dataset the training
+filters removed no rows, so the distinction did not affect our numbers.
 
 \begin{lstlisting}[language=Python, caption={The preprocessing pipeline (\texttt{spark/preprocess.py}).}, label={lst:pipeline}]
 def build_pipeline(num_features=1 << 14):
@@ -459,7 +474,7 @@ Drop length outliers (kept 1--1{,}096 chars) & 3{,}600{,}000 \\
 Drop reviews empty after cleaning & 3{,}600{,}000 \\
 \midrule
 Negative / positive & 1{,}800{,}000 / 1{,}800{,}000 \\
-Job time, one machine & 366~s \\
+Job time, one machine & 322~s \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -490,9 +505,15 @@ rank words within each class in a single query, we use a window function:
 \subsection{Choosing and training the model}
 We compared three kinds of model known to work well on sparse text \cite{pang2002,joachims1998}:
 \begin{itemize}
-  \item logistic regression with regularisation $\lambda \in \{10^{-6}, 10^{-5}, 10^{-4}\}$ and up to 100 iterations;
-  \item a linear SVM with the same $\lambda$ values and iterations;
-  \item multinomial naive Bayes with smoothing 1.0, as a fast baseline.
+  \item \textbf{Logistic regression}, with regularisation $\lambda \in \{10^{-6}, 10^{-5}, 10^{-4}\}$ and up
+  to 100 iterations. It is the standard linear model for a two-class problem, it outputs class
+  probabilities, and its weights show how strongly each feature pushes a review towards either class.
+  \item \textbf{Linear SVM}, with the same $\lambda$ values and iterations. It looks for the widest margin
+  between the classes, which suits the high-dimensional, sparse vectors that text produces
+  \cite{joachims1998}, and SVMs did best in the early work on review polarity \cite{pang2002}.
+  \item \textbf{Multinomial naive Bayes}, with smoothing 1.0. It is built for word-count style features and
+  trains in a single pass over the data, so it is a cheap baseline that shows whether the slower,
+  iterative linear models earn their extra training time.
 \end{itemize}
 To choose, we took a random 10\% of the cleaned training data (359{,}689 reviews) and split it 80/20
 into training and validation, with a fixed seed of 42. Whichever model had the best F1 on validation
@@ -623,10 +644,10 @@ waste & 3{,}519 & 134 & 0.04 \\
 
 \subsection{Preprocessing}
 Every cleaning step kept all 3{,}600{,}000 rows (Table~\ref{tab:prep}). The dataset has no missing
-fields, no invalid labels and no exact duplicates. The IQR bounds came out at 1 to 1{,}096 characters
+labels or review texts, no invalid labels and no exact duplicates. The IQR bounds came out at 1 to 1{,}096 characters
 ($Q_1 = 206$, $Q_3 = 562$), and because the source already cuts reviews off at around 1{,}000
 characters, nothing fell outside them. The text cleaning, on the other hand, changed every review
-(Table~\ref{tab:examples}). The whole job took 366~s on one machine, close to 9{,}800 reviews a second.
+(Table~\ref{tab:examples}). The whole job took 322~s on one machine, close to 11{,}200 reviews a second.
 
 \subsection{Model selection}
 Table~\ref{tab:selection} and Fig.~\ref{fig:selection} show the validation scores. All six linear
@@ -756,7 +777,7 @@ Table~\ref{tab:objectives} puts each objective next to the measured result. All 
 & Target & Measured & Met \\
 \midrule
 O1 & Accuracy and F1 $\ge 0.85$ on the 400k test set & Accuracy 0.8623, F1 0.8631 & Yes \\
-O2 & All 3.6M rows on one machine, each job under 10 min & Preprocessing 366~s, training 172~s & Yes \\
+O2 & All 3.6M rows on one machine, each job under 10 min & Preprocessing 322~s, training 172~s & Yes \\
 O3 & Keep up with 500/s, nothing lost or doubled, within 1 point & Median 786/s, 20{,}000 of 20{,}000 distinct, 0.1 points lower & Yes \\
 O4 & One-command setup, every number saved & \texttt{docker compose up}; 5 JSON reports & Yes \\
 \bottomrule
@@ -798,7 +819,8 @@ scraped reviews the same steps would matter, and on the development sample the l
 remove one row: a second copy of the header line inside the file. We report the zeros rather than hide them.
 
 \subsection{Contribution to the community}
-\textbf{An open, reproducible project.} Everything is public under the MIT licence: the Docker Compose
+\textbf{An open, reproducible project.} Everything is public under the MIT licence at
+\url{https://github.com/Mora22T/amazon-sentiment-bigdata}: the Docker Compose
 setup, the Spark, Kafka and MapReduce code, the tests, the notebook and the JSON files behind every
 number and chart in this paper. Anyone with Docker and about 8~GB of free memory can start the system
 with \texttt{docker compose up} and repeat each step using the commands in the README. We hope it is
@@ -821,6 +843,15 @@ exactly what saves the next team from repeating the same mistakes.
 products whose share of negative reviews is climbing, so someone looks at a possible defect within
 minutes instead of the next day. Because the model is linear, each decision can be explained by the
 words that pushed it one way or the other, which matters when a flag affects someone's business.
+
+\textbf{Social impact.} Used well, a system like this could help people outside the company that runs it.
+Shoppers could be warned sooner about faulty or misleading products, small sellers could follow their
+feedback without paying for a commercial service, and students can study a complete pipeline at no cost.
+There are risks too. Wrong labels could hurt a seller's income, and people who write in dialect or
+non-native English may be misread more often, so their complaints could count for less. Automated
+monitoring could also replace careful reading of what customers say. We have not measured any of these
+effects. We see the pipeline as a way to help people decide which reviews to read first, not as a
+replacement for their judgement.
 
 \textbf{Ethics.} Four points deserve attention. \emph{Privacy:} the dataset has no reviewer identities,
 and we store only the review id, text, label and prediction, behind a password and a restricted user.
@@ -869,58 +900,58 @@ and lab material this project builds on.
 
 \bibitem{emc2015}
 EMC Education Services, \emph{Data Science and Big Data Analytics: Discovering, Analyzing,
-Visualizing and Presenting Data}. Indianapolis, IN, USA: Wiley, 2015.
+Visualizing and Presenting Data}. Indianapolis, IN, USA: Wiley, 2015, doi: \href{https://doi.org/10.1002/9781119183686}{10.1002/9781119183686}.
 
 \bibitem{zhang2015}
 X. Zhang, J. Zhao, and Y. LeCun, ``Character-level convolutional networks for text classification,''
 in \emph{Advances in Neural Information Processing Systems 28 (NeurIPS)}, 2015, pp. 649--657.
-[Online]. Available: \url{https://arxiv.org/abs/1509.01626}
+arXiv version doi: \href{https://doi.org/10.48550/arXiv.1509.01626}{10.48550/arXiv.1509.01626}.
 
 \bibitem{mcauley2013}
 J. McAuley and J. Leskovec, ``Hidden factors and hidden topics: Understanding rating dimensions with
 review text,'' in \emph{Proc. 7th ACM Conf. Recommender Systems (RecSys)}, 2013, pp. 165--172,
-doi: 10.1145/2507157.2507163.
+doi: \href{https://doi.org/10.1145/2507157.2507163}{10.1145/2507157.2507163}.
 
 \bibitem{pang2002}
 B. Pang, L. Lee, and S. Vaithyanathan, ``Thumbs up? Sentiment classification using machine learning
 techniques,'' in \emph{Proc. Conf. Empirical Methods in Natural Language Processing (EMNLP)}, 2002,
-pp. 79--86, doi: 10.3115/1118693.1118704.
+pp. 79--86, doi: \href{https://doi.org/10.3115/1118693.1118704}{10.3115/1118693.1118704}.
 
 \bibitem{liu2012}
 B. Liu, \emph{Sentiment Analysis and Opinion Mining}. San Rafael, CA, USA: Morgan \& Claypool, 2012,
-doi: 10.2200/S00416ED1V01Y201204HLT016.
+doi: \href{https://doi.org/10.2200/S00416ED1V01Y201204HLT016}{10.2200/S00416ED1V01Y201204HLT016}.
 
 \bibitem{joachims1998}
 T. Joachims, ``Text categorization with support vector machines: Learning with many relevant
 features,'' in \emph{Proc. 10th European Conf. Machine Learning (ECML)}, 1998, pp. 137--142,
-doi: 10.1007/BFb0026683.
+doi: \href{https://doi.org/10.1007/BFb0026683}{10.1007/BFb0026683}.
 
 \bibitem{dean2008}
 J. Dean and S. Ghemawat, ``MapReduce: Simplified data processing on large clusters,''
-\emph{Commun. ACM}, vol. 51, no. 1, pp. 107--113, 2008, doi: 10.1145/1327452.1327492.
+\emph{Commun. ACM}, vol. 51, no. 1, pp. 107--113, 2008, doi: \href{https://doi.org/10.1145/1327452.1327492}{10.1145/1327452.1327492}.
 
 \bibitem{shvachko2010}
 K. Shvachko, H. Kuang, S. Radia, and R. Chansler, ``The Hadoop distributed file system,'' in
 \emph{Proc. IEEE 26th Symp. Mass Storage Systems and Technologies (MSST)}, 2010, pp. 1--10,
-doi: 10.1109/MSST.2010.5496972.
+doi: \href{https://doi.org/10.1109/MSST.2010.5496972}{10.1109/MSST.2010.5496972}.
 
 \bibitem{zaharia2016}
 M. Zaharia \emph{et al.}, ``Apache Spark: A unified engine for big data processing,''
-\emph{Commun. ACM}, vol. 59, no. 11, pp. 56--65, 2016, doi: 10.1145/2934664.
+\emph{Commun. ACM}, vol. 59, no. 11, pp. 56--65, 2016, doi: \href{https://doi.org/10.1145/2934664}{10.1145/2934664}.
 
 \bibitem{meng2016}
 X. Meng \emph{et al.}, ``MLlib: Machine learning in Apache Spark,'' \emph{J. Mach. Learn. Res.},
-vol. 17, no. 34, pp. 1--7, 2016.
+vol. 17, no. 34, pp. 1--7, 2016, arXiv version doi: \href{https://doi.org/10.48550/arXiv.1505.06807}{10.48550/arXiv.1505.06807}.
 
 \bibitem{weinberger2009}
 K. Weinberger, A. Dasgupta, J. Langford, A. Smola, and J. Attenberg, ``Feature hashing for large
 scale multitask learning,'' in \emph{Proc. 26th Int. Conf. Machine Learning (ICML)}, 2009,
-pp. 1113--1120, doi: 10.1145/1553374.1553516.
+pp. 1113--1120, doi: \href{https://doi.org/10.1145/1553374.1553516}{10.1145/1553374.1553516}.
 
 \bibitem{salton1988}
 G. Salton and C. Buckley, ``Term-weighting approaches in automatic text retrieval,''
 \emph{Inf. Process. Manage.}, vol. 24, no. 5, pp. 513--523, 1988,
-doi: 10.1016/0306-4573(88)90021-0.
+doi: \href{https://doi.org/10.1016/0306-4573(88)90021-0}{10.1016/0306-4573(88)90021-0}.
 
 \bibitem{kreps2011}
 J. Kreps, N. Narkhede, and J. Rao, ``Kafka: A distributed messaging system for log processing,'' in
@@ -929,7 +960,7 @@ J. Kreps, N. Narkhede, and J. Rao, ``Kafka: A distributed messaging system for l
 \bibitem{armbrust2018}
 M. Armbrust \emph{et al.}, ``Structured streaming: A declarative API for real-time applications in
 Apache Spark,'' in \emph{Proc. ACM SIGMOD Int. Conf. Management of Data}, 2018, pp. 601--613,
-doi: 10.1145/3183713.3190664.
+doi: \href{https://doi.org/10.1145/3183713.3190664}{10.1145/3183713.3190664}.
 
 \end{thebibliography}
 

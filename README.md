@@ -2,6 +2,8 @@
 
 Hadoop, Spark and Kafka pipeline for binary sentiment classification of Amazon reviews (CSCI461, Nile University). MIT licensed.
 
+Public repository: <https://github.com/Mora22T/amazon-sentiment-bigdata>
+
 > Paper (IEEE format): `paper/main.tex`, compiled to `paper/main.pdf`. For Overleaf: New Project > Upload Project > `paper/overleaf.zip`.
 
 ## Architecture
@@ -89,7 +91,11 @@ Memory: Docker Desktop had about 7.7 GB here. A 6 GB driver was killed by the ke
 
 Cleaning steps (counts in `results/preprocess_report.json`): drop null/empty label or text, drop invalid labels, drop duplicate (title + text), drop review-length outliers by IQR, then lower-case, strip HTML, punctuation and escaped newlines, tokenise, remove stop words and build hashed TF-IDF features (16,384 dims).
 
-Measured on the full training set (3.6M reviews, single node, 366 s): every stage kept 3,600,000 rows and the classes are balanced at 1,800,000 each. The IQR length bounds are 1 to 1,096 characters (Q1 206, Q3 562) and Kaggle reviews are capped near 1,000 characters, so the filter removed nothing on this dataset. The before/after evidence is the text-normalisation examples in the report.
+Data inspection: before filtering, `preprocess.py` prints the schema, data types and basic statistics of each raw column (nulls, approximate distinct values, min/mean/stddev/max length) and saves them under `raw_inspection` in the report; `output_schema` records the cleaned Parquet types. On the full training set no label or text is missing, 77 titles are (the model does not use the title), and texts run from 4 to 1,010 characters (mean 405.1).
+
+Training versus test/stream: the fitted text cleaning and TF-IDF pipeline is applied unchanged to training, test and streaming text. The duplicate and IQR length filters run on training data only, because they choose what the model learns from. The test set drops only rows with an invalid label or empty text: removing long or repeated reviews there would change the benchmark, could flatter the scores, and would not match live use, where every incoming review needs a prediction.
+
+Measured on the full training set (3.6M reviews, single node, 322 s): every stage kept 3,600,000 rows and the classes are balanced at 1,800,000 each. The IQR length bounds are 1 to 1,096 characters (Q1 206, Q3 562) and Kaggle reviews are capped near 1,000 characters, so the filter removed nothing on this dataset. The before/after evidence is the text-normalisation examples in the report.
 
 MapReduce baseline: `bash scripts/run_mapreduce.sh` runs `mapreduce/mapper.py` and `reducer.py` as a Hadoop Streaming job on a YARN cluster (the course lab compose: `namenode`, `resourcemanager`, `nodemanager`). It counts words per class on `data/sample/train_100k.csv` (99,999 reviews; recreate it with `bash data/make_sample.sh`). The NodeManager image has no Python, so the script ships a standalone CPython build to the tasks with `-archives`. Output, job log and HDFS listing go to `results/mapreduce/`. Local check without Hadoop: `python mapreduce/mapper.py < data/sample/train_100k.csv | sort | python mapreduce/reducer.py`. Measured run (`job_1797356101013_0001`, YARN, 2 maps + 1 reduce, 28 s): 100,001 input lines, 7,728,867 map output pairs, 139,541 distinct class-word counts; details in `results/mapreduce/summary.json`.
 
