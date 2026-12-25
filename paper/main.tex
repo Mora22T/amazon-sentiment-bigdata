@@ -31,9 +31,11 @@
   float=tbp
 }
 
-% IEEEtran's caption box runs into the listing frame when the text is double spaced.
+% Course rules: captions and references are 10 pt and double spaced (IEEEtran sets them smaller).
 \makeatletter
-\renewcommand{\lst@makecaption}[2]{{\setstretch{1}\footnotesize\noindent #1.\enspace #2\par}\vskip 6pt}
+\let\ieee@makecaption\@makecaption
+\renewcommand{\@makecaption}[2]{{\let\footnotesize\normalsize\setstretch{1.667}\ieee@makecaption{#1}{#2}}}
+\renewcommand{\lst@makecaption}[2]{{\setstretch{1.667}\normalsize\raggedright\noindent #1.\enspace #2\par}\vskip 6pt}
 \makeatother
 
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
@@ -122,6 +124,14 @@ check at the end:
 \end{itemize}
 Section~\ref{sec:results} checks each one against what we measured.
 
+\subsection{Design overview}
+The system has two paths that meet at one saved model. In the batch path, reviews are stored in HDFS,
+cleaned and turned into features with Spark, and used to train and choose a classifier. A small
+MapReduce job gives a first look at the words in each class. In the streaming path, new reviews arrive
+through Kafka, a Spark Structured Streaming job applies the saved model, and the predictions go to
+MongoDB. Everything runs in Docker containers. Section~\ref{sec:method} explains the design and why we
+chose each tool.
+
 \subsection{Dataset}
 We used the Amazon Review Polarity dataset, which Zhang, Zhao and LeCun \cite{zhang2015} built from
 the Stanford SNAP collection of Amazon reviews \cite{mcauley2013}; we downloaded the Kaggle copy.
@@ -134,6 +144,11 @@ We picked it for four reasons. It is big enough that distributed tools make a re
 is public and widely used for research, so our results can be compared with others. The labels come
 from star ratings, so nobody had to annotate four million reviews by hand. And it contains no names
 or user IDs, which keeps the privacy risk low.
+
+The dataset is a public research benchmark. We use it for coursework only and do not redistribute the
+reviews. It needs some preparation first: checks for missing, invalid and repeated rows, removal of HTML
+and escaped newlines, and conversion from text to numeric features. Section~\ref{sec:prep} describes
+each step.
 
 \subsection{Contributions}
 \begin{enumerate}
@@ -182,6 +197,7 @@ comparison of the live stream against the offline result.
 
 %======================================================================
 \section{Methodology}
+\label{sec:method}
 %======================================================================
 
 \subsection{System design}
@@ -227,12 +243,12 @@ Table~\ref{tab:stack} lists each tool and why we chose it.
 \label{fig:arch}
 \end{figure}
 
-\begin{table}[t]
+\begin{table*}[t]
 \caption{Technology stack and why we chose it}
 \label{tab:stack}
 \centering
-\scriptsize
-\begin{tabularx}{\columnwidth}{@{}p{1.45cm}p{1.6cm}Y@{}}
+\normalsize
+\begin{tabularx}{\textwidth}{@{}p{3.2cm}p{4.2cm}Y@{}}
 \toprule
 Layer & Tool & Reason \\
 \midrule
@@ -245,7 +261,7 @@ Serving store & MongoDB 7 & One flexible document per prediction; easy to query 
 Deployment & Docker Compose & One command starts all seven services the same way on every machine. \\
 \bottomrule
 \end{tabularx}
-\end{table}
+\end{table*}
 
 \textbf{Room to grow.} Each layer can grow on its own: HDFS by adding datanodes, Spark by adding
 workers (the master and worker are already separate containers), and Kafka by adding partitions and
@@ -314,12 +330,12 @@ and checking each other's work.
 source, so the project cost nothing. The real limit was memory: Docker Desktop had about 7.7~GB to
 work with, and that shaped several decisions described in Section~\ref{sec:risks}.
 
-\begin{table}[t]
+\begin{table*}[t]
 \caption{Resources}
 \label{tab:resources}
 \centering
-\scriptsize
-\begin{tabularx}{\columnwidth}{@{}p{1.45cm}Y@{}}
+\normalsize
+\begin{tabularx}{\textwidth}{@{}p{2.4cm}Y@{}}
 \toprule
 Resource & What we used \\
 \midrule
@@ -331,19 +347,19 @@ Budget & 0~EGP. If the data outgrew one machine, cloud servers would be the firs
 People & Three students, one area each, reviewing each other's work before merging. \\
 \bottomrule
 \end{tabularx}
-\end{table}
+\end{table*}
 
 \subsection{Risks}
 \label{sec:risks}
 Table~\ref{tab:risks} lists the risks we planned for. Three of them actually happened, and the table
 says how we handled them.
 
-\begin{table}[t]
+\begin{table*}[t]
 \caption{Risks and how we handled them}
 \label{tab:risks}
 \centering
-\scriptsize
-\begin{tabularx}{\columnwidth}{@{}p{1.6cm}p{0.55cm}Y@{}}
+\normalsize
+\begin{tabularx}{\textwidth}{@{}p{4.2cm}p{1.1cm}Y@{}}
 \toprule
 Risk & Level & Mitigation \\
 \midrule
@@ -356,7 +372,7 @@ Permission errors in HDFS & Med. & \emph{Happened.} Spark running as its default
 Team merge conflicts & Med. & One branch per feature, pull requests into \texttt{main}, and an agreed model contract. \\
 \bottomrule
 \end{tabularx}
-\end{table}
+\end{table*}
 
 \subsection{Data lifecycle}
 Fig.~\ref{fig:arch} doubles as our data flow diagram. Data moves through five stages:
@@ -413,6 +429,7 @@ and text are kept only once, so repeated reviews cannot make the scores look bet
 
 \textbf{Outliers.} We filter on review length in characters using the interquartile range rule. With
 $Q_1$ and $Q_3$ the first and third quartiles of length, a review is kept when
+it satisfies \eqref{eq:iqr}:
 \begin{equation}
 \max(1,\, Q_1 - 1.5\,\mathrm{IQR}) \le \mathrm{len} \le Q_3 + 1.5\,\mathrm{IQR},
 \label{eq:iqr}
@@ -466,7 +483,7 @@ size so the training job can read them in parallel.
 \caption{Rows left after each preprocessing step (full training set)}
 \label{tab:prep}
 \centering
-\scriptsize
+\normalsize
 \begin{tabularx}{\columnwidth}{@{}Yr@{}}
 \toprule
 Step & Rows \\
@@ -488,7 +505,7 @@ Job time, one machine & 322~s \\
 \caption{Text cleaning on real reviews}
 \label{tab:examples}
 \centering
-\scriptsize
+\normalsize
 \begin{tabularx}{\columnwidth}{@{}YY@{}}
 \toprule
 Before & After \\
@@ -542,7 +559,7 @@ final.write().overwrite().save(a.model)  # hdfs:///models/sentiment
 
 \textbf{How we measure.} We report accuracy, precision, recall and F1 for the positive class, the
 confusion matrix, and the area under the ROC curve. With TP, FP and FN the numbers of true positives,
-false positives and false negatives,
+false positives and false negatives, F1 is given by \eqref{eq:f1}:
 \begin{equation}
 F_1 = \frac{2\,\mathrm{TP}}{2\,\mathrm{TP} + \mathrm{FP} + \mathrm{FN}}.
 \label{eq:f1}
@@ -582,12 +599,11 @@ once, compared the predictions with the true labels, and worked out throughput f
 \subsection{What the data looks like}
 The cleaned training set is exactly balanced (Fig.~\ref{fig:balance}). Negative reviews run slightly
 longer than positive ones: 38.3 words on average (median 34) against 36.1 (median 31), after stop
-words are removed (Fig.~\ref{fig:length}). Unhappy customers, it seems, have a little more to say.
+words are removed (Fig.~\ref{fig:length}). 
 The most common words overlap a lot between classes (\emph{book}, \emph{one}, \emph{like},
 \emph{good}), but each class has its own giveaways: \emph{great}, \emph{love} and \emph{best} make the
 positive top 15, while \emph{buy} and \emph{money} make the negative one (Fig.~\ref{fig:terms}).
-\emph{Book} tops both lists, \emph{movie} is in both, and \emph{cd} makes the positive one, which shows
-how much of the data is about books, films and music.
+\emph{Book} tops both lists, \emph{movie} is in both, and \emph{cd} makes the positive one.
 
 \begin{figure}[t]
 \centering
@@ -615,15 +631,13 @@ The job (\texttt{job\_1797356101013\_0001}, Fig.~\ref{fig:yarn}) finished succes
 tasks and one reduce task. It read 100{,}001 lines (99{,}999 reviews plus two header lines), emitted 7{,}728{,}867
 \texttt{(class word, 1)} pairs and wrote 139{,}541 distinct class--word counts back to HDFS. Negative
 reviews produced 3.92 million words against 3.81 million for positive ones, even though the sample
-holds fewer negative reviews (48{,}732 against 51{,}267). That matches what Spark found on the full
-data: unhappy customers write more. Table~\ref{tab:mr} shows how a few opinion words split between
-the classes. Raw counts like these already separate the classes well, which is what the TF-IDF model
-later learns to weigh.
+holds fewer negative reviews (48{,}732 against 51{,}267). Spark found the same direction on the full data. Table~\ref{tab:mr} shows how a few opinion words split between
+the classes. 
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{08_yarn_applications.png}
-\caption{YARN ResourceManager after the MapReduce job: \texttt{sentiment-wordcount-per-class} is FINISHED with final status SUCCEEDED.}
+\includegraphics[width=\columnwidth]{08_yarn_job.png}
+\caption{YARN ResourceManager page for the MapReduce job (cropped): the job FINISHED with final status SUCCEEDED in 28~s.}
 \label{fig:yarn}
 \end{figure}
 
@@ -631,7 +645,7 @@ later learns to weigh.
 \caption{Selected word counts from the MapReduce job (99{,}999-review sample)}
 \label{tab:mr}
 \centering
-\scriptsize
+\normalsize
 \begin{tabularx}{\columnwidth}{@{}Yrrr@{}}
 \toprule
 Word & Negative & Positive & Pos./Neg. \\
@@ -666,14 +680,15 @@ so only its accuracy and F1 can be compared.
 \caption{Model selection on the validation split (71{,}522 reviews)}
 \label{tab:selection}
 \centering
-\scriptsize
+\normalsize
+\setlength{\tabcolsep}{4pt}
 \begin{tabularx}{\columnwidth}{@{}Ycccr@{}}
 \toprule
 Model ($\lambda$) & Acc. & F1 & AUC & Fit (s) \\
 \midrule
-Log. regression ($10^{-6}$) & 0.8466 & 0.8472 & 0.9184 & 12.1 \\
-Log. regression ($10^{-5}$) & 0.8466 & 0.8472 & 0.9184 & 6.6 \\
-Log. regression ($10^{-4}$) & 0.8466 & 0.8472 & 0.9184 & 5.7 \\
+Log. reg. ($10^{-6}$) & 0.8466 & 0.8472 & 0.9184 & 12.1 \\
+Log. reg. ($10^{-5}$) & 0.8466 & 0.8472 & 0.9184 & 6.6 \\
+Log. reg. ($10^{-4}$) & 0.8466 & 0.8472 & 0.9184 & 5.7 \\
 Linear SVM ($10^{-6}$) & 0.8469 & 0.8475 & 0.9183 & 16.7 \\
 Linear SVM ($10^{-5}$) & 0.8464 & 0.8471 & 0.9183 & 15.9 \\
 \textbf{Linear SVM ($\mathbf{10^{-4}}$)} & \textbf{0.8471} & \textbf{0.8477} & 0.9184 & 14.9 \\
@@ -694,14 +709,13 @@ Retraining the chosen SVM on all 3.6 million reviews took 37~s; the whole traini
 selection and testing, took 172~s. Table~\ref{tab:test} gives the results on the 400{,}000 test
 reviews, and Figs.~\ref{fig:cm} and~\ref{fig:roc} show the confusion matrix and ROC curve. The
 mistakes are close to evenly split: 28{,}806 false positives and 26{,}288 false negatives. On a 5\%
-sample of its own training data the model scores 0.8657, only 0.34 points above its test score, so it
-is not overfitting. The earlier 20-iteration run scored 0.8622 on the test set, essentially the same.
+sample of its own training data the model scores 0.8657, 0.34 points above its test score. The earlier 20-iteration run scored 0.8622 on the test set, essentially the same.
 
 \begin{table}[t]
 \caption{Results on the held-out test set (400{,}000 reviews)}
 \label{tab:test}
 \centering
-\scriptsize
+\normalsize
 \begin{tabularx}{\columnwidth}{@{}Yr@{}}
 \toprule
 Metric & Value \\
@@ -711,7 +725,8 @@ Precision (positive) & 0.8578 \\
 Recall (positive) & 0.8686 \\
 F1 & 0.8631 \\
 AUC & 0.9323 \\
-TN / FP / FN / TP & 171{,}194 / 28{,}806 / 26{,}288 / 173{,}712 \\
+TN / FP & 171{,}194 / 28{,}806 \\
+FN / TP & 26{,}288 / 173{,}712 \\
 Accuracy on 5\% of training data & 0.8657 \\
 \bottomrule
 \end{tabularx}
@@ -747,7 +762,7 @@ the producer is sending.
 \caption{Live streaming test (Kafka $\rightarrow$ Spark $\rightarrow$ MongoDB)}
 \label{tab:stream}
 \centering
-\scriptsize
+\normalsize
 \begin{tabularx}{\columnwidth}{@{}Yr@{}}
 \toprule
 Measure & Value \\
@@ -773,12 +788,12 @@ Lowest / highest batch & 10 / 1{,}266 reviews/s \\
 \subsection{Did we meet the objectives?}
 Table~\ref{tab:objectives} puts each objective next to the measured result. All four were met.
 
-\begin{table}[t]
+\begin{table*}[t]
 \caption{Objectives against measured results}
 \label{tab:objectives}
 \centering
-\scriptsize
-\begin{tabularx}{\columnwidth}{@{}p{0.45cm}YYc@{}}
+\normalsize
+\begin{tabularx}{\textwidth}{@{}p{0.7cm}YYc@{}}
 \toprule
 & Target & Measured & Met \\
 \midrule
@@ -788,13 +803,22 @@ O3 & Keep up with 500/s, nothing lost or doubled, within 1 point & Median 786/s,
 O4 & One-command setup, every number saved & \texttt{docker compose up}; 5 JSON reports & Yes \\
 \bottomrule
 \end{tabularx}
-\end{table}
+\end{table*}
 
 %======================================================================
 \section{Discussion}
 %======================================================================
 
 \subsection{What the results mean}
+\textbf{The words already carry the signal.} Negative reviews are a little longer in both the MapReduce
+sample and the full data, which suggests that unhappy customers have more to explain. Simple counts of
+words such as \emph{excellent} and \emph{waste} already differ sharply between the classes, and that is
+the kind of difference a TF-IDF model can use. \emph{Book}, \emph{movie} and \emph{cd} among the top
+words also show how much of the data is about books, films and music.
+
+\textbf{There is no sign of serious overfitting.} The final model scores only 0.34 points higher on a sample
+of its own training data than on the test set.
+
 \textbf{The choice of linear model hardly matters.} Logistic regression and the SVM are within 0.001 F1
 of each other at every setting we tried. That gap is smaller than what a different random split would
 probably produce, so we are not claiming the SVM is better. It simply came out on top. The practical
@@ -878,7 +902,9 @@ hardware, not how it behaves across many nodes. HDFS ran with a replication fact
 fault tolerance. The streaming test replays test data instead of live reviews, and covers 20{,}000
 reviews at a single rate. Writes to MongoDB are plain inserts, so delivery is at-least-once; our run had no
 restart, but a production version should upsert on the review id so a replayed batch cannot create
-duplicates. The model ignores the review title, which probably carries useful signal, and it uses
+duplicates. Data is protected by logins and
+permissions only: we did not encrypt the HDFS files or the Kafka and MongoDB connections, which a
+production system should do. The model ignores the review title, which probably carries useful signal, and it uses
 single words only.
 
 %======================================================================
@@ -904,6 +930,7 @@ We thank Dr.\ Ibrahim Zaghloul and the CSCI461 teaching assistants at Nile Unive
 and lab material this project builds on.
 
 %======================================================================
+\begingroup\let\footnotesize\normalsize
 \begin{thebibliography}{99}
 
 \bibitem{emc2015}
@@ -971,7 +998,9 @@ Apache Spark,'' in \emph{Proc. ACM SIGMOD Int. Conf. Management of Data}, 2018, 
 doi: \href{https://doi.org/10.1145/3183713.3190664}{10.1145/3183713.3190664}.
 
 \end{thebibliography}
+\endgroup
 
+\newpage
 \appendix
 \section*{Reproducing the results}
 The repository README has every command in full. In short:
