@@ -4,7 +4,7 @@ Hadoop, Spark and Kafka pipeline for binary sentiment classification of Amazon r
 
 Public repository: <https://github.com/Mora22T/amazon-sentiment-bigdata>
 
-> Paper (IEEE format): `paper/main.tex`, compiled to `paper/main.pdf`. For Overleaf: New Project > Upload Project > `paper/overleaf.zip`.
+> Paper (IEEE format): `paper/main.tex`, compiled to `paper/main.pdf`. For Overleaf: New Project > Upload Project > `paper/overleaf.zip`. View-only Overleaf project: <https://www.overleaf.com/project/6b2e8f275f850f8dffcd1b84/share#1e9354d2baa7e56c3ed93576c57026edf216a5421a0c20ba>
 
 ## Architecture
 
