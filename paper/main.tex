@@ -21,7 +21,7 @@
 \graphicspath{{figures/}{../results/figures/}}
 
 \lstset{
-  basicstyle=\ttfamily\scriptsize,
+  basicstyle=\setstretch{1}\ttfamily\scriptsize,
   breaklines=true,
   frame=single,
   columns=fullflexible,
@@ -30,6 +30,11 @@
   showstringspaces=false,
   float=tbp
 }
+
+% IEEEtran's caption box runs into the listing frame when the text is double spaced.
+\makeatletter
+\renewcommand{\lst@makecaption}[2]{{\setstretch{1}\footnotesize\noindent #1.\enspace #2\par}\vskip 6pt}
+\makeatother
 
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 
@@ -69,7 +74,7 @@ stored in HDFS, cleaned and turned into TF-IDF features with Apache Spark, and u
 kinds of classifier (seven configurations) in Spark MLlib. The best one, a linear support vector machine, is saved together with the
 cleaning steps as a single Spark pipeline. A Spark Structured Streaming job loads that same pipeline,
 reads reviews from Apache Kafka and writes predictions to MongoDB. On 400{,}000 reviews that were
-never used during development, the model scores 86.23\% accuracy, an F1 of 0.863 and an AUC of
+never used to train or choose the model, it scores 86.23\% accuracy, an F1 of 0.863 and an AUC of
 0.932. When we streamed 20{,}000 test reviews through Kafka at 500 per second, every review was stored
 exactly once, the job kept pace with the producer (median 786 reviews per second per batch), and the
 live accuracy was within 0.1 percentage points of the offline result. Everything runs from one Docker
@@ -344,7 +349,7 @@ Risk & Level & Mitigation \\
 \midrule
 Running out of memory & High & \emph{Happened.} A 6~GB Spark driver was killed by the operating system. We moved cached stages to disk and used a 4~GB driver with \texttt{local[4]}; the full run then finished. \\
 Stream waiting on the model & Med. & Built the stream first against a clearly labelled stub model with the same contract. \\
-Test data leaking into choices & High & Models were compared on a 10\% sample of the training file only; the test file was read once, at the end. \\
+Test data leaking into choices & High & Models were compared on a 10\% sample of the training file only; the test file was scored once per training run, after the choice was made. \\
 Leaked passwords or data & High & MongoDB login required, app user limited to one database, secrets in an untracked \texttt{.env}, HDFS folders at mode 750. \\
 Bad input in the stream & Med. & \emph{Happened.} The producer sent the CSV header as if it were a review. We fixed the producer, and the evaluator skips and counts such rows. \\
 Permission errors in HDFS & Med. & \emph{Happened.} Spark running as its default user was refused access to the 750 folders; we run it as the folder owner on the dev cluster. \\
@@ -517,13 +522,14 @@ We compared three kinds of model known to work well on sparse text \cite{pang200
 \end{itemize}
 To choose, we took a random 10\% of the cleaned training data (359{,}689 reviews) and split it 80/20
 into training and validation, with a fixed seed of 42. Whichever model had the best F1 on validation
-was then retrained on all 3.6 million reviews. Only after that did we clean and score the test file,
-once. As a check for overfitting, we also scored the final model on a 5\% sample of its own training
+was then retrained on all 3.6 million reviews. Only after that did we clean and score the test file. As a check for overfitting, we also scored the final model on a 5\% sample of its own training
 data.
 
 Our first attempt allowed only 20 iterations, and two of the regularisation settings came out with
 identical scores. That usually means the optimiser stopped before it settled, so we raised the limit
-to 100. We kept the 20-iteration results as a separate report so the two runs can be compared.
+to 100. We kept the 20-iteration results as a separate report so the two runs can be compared. This means the
+test file was scored twice, once at the end of each run. We raised the limit because of the validation
+scores, and test scores were never used to choose a model or a setting.
 
 What we save at the end is one \texttt{PipelineModel}: the preprocessing steps followed by the
 classifier (Listing~\ref{lst:final}). It takes raw review text and returns 0 or 1.
@@ -580,8 +586,8 @@ words are removed (Fig.~\ref{fig:length}). Unhappy customers, it seems, have a l
 The most common words overlap a lot between classes (\emph{book}, \emph{one}, \emph{like},
 \emph{good}), but each class has its own giveaways: \emph{great}, \emph{love} and \emph{best} make the
 positive top 15, while \emph{buy} and \emph{money} make the negative one (Fig.~\ref{fig:terms}).
-\emph{Book}, \emph{movie} and \emph{cd} near the top of both lists show how much of the data is about
-books, films and music.
+\emph{Book} tops both lists, \emph{movie} is in both, and \emph{cd} makes the positive one, which shows
+how much of the data is about books, films and music.
 
 \begin{figure}[t]
 \centering
@@ -646,8 +652,8 @@ waste & 3{,}519 & 134 & 0.04 \\
 Every cleaning step kept all 3{,}600{,}000 rows (Table~\ref{tab:prep}). The dataset has no missing
 labels or review texts, no invalid labels and no exact duplicates. The IQR bounds came out at 1 to 1{,}096 characters
 ($Q_1 = 206$, $Q_3 = 562$), and because the source already cuts reviews off at around 1{,}000
-characters, nothing fell outside them. The text cleaning, on the other hand, changed every review
-(Table~\ref{tab:examples}). The whole job took 322~s on one machine, close to 11{,}200 reviews a second.
+characters, nothing fell outside them. The text cleaning works inside each review instead, and
+Table~\ref{tab:examples} shows its effect on real examples. The whole job took 322~s on one machine, close to 11{,}200 reviews a second.
 
 \subsection{Model selection}
 Table~\ref{tab:selection} and Fig.~\ref{fig:selection} show the validation scores. All six linear
@@ -795,11 +801,13 @@ probably produce, so we are not claiming the SVM is better. It simply came out o
 lesson is that, with these features, time is better spent improving the features than tuning the
 classifier.
 
-\textbf{The features set the ceiling.} Training for 100 iterations instead of 20, and on ten times more
-data than the selection sample, each moved test accuracy by less than 0.1 points. Single-word features
+\textbf{The features are the likely ceiling.} Training for 100 iterations instead of 20 moved test accuracy
+by less than 0.1 points. More training data may have helped: the final model scored 0.8623 on the test
+set, against 0.8471 on validation for the same settings trained on the sample. Those are different
+reviews, though, so we cannot say how much of that gap comes from the extra data. Single-word features
 throw away word order, so a phrase like \emph{not good} becomes \emph{not} and \emph{good}, and
 \emph{good} pulls the wrong way. The errors are spread evenly between the two classes, which suggests
-the model is not leaning towards either one; it is limited by what the features can capture. Word
+the model is not leaning towards either one; it is probably limited by what the features can capture. Word
 pairs (bigrams), a bigger hash space, or the deep models reported on this dataset \cite{zhang2015} are
 the obvious next steps.
 
@@ -884,7 +892,7 @@ every review exactly once, kept up with 500 reviews per second, and matched the 
 within 0.1 points, all on a single laptop. We met all four objectives we set at the start, and the
 code, tests and results are public.
 
-The results also point to what comes next. Accuracy is held back by single-word features, so adding
+The results also point to what comes next. Accuracy is probably held back by single-word features, so adding
 word pairs, the review title and a larger feature space is the first thing we would try. Running on
 several machines, with HDFS replication and more Kafka partitions, would turn our single-machine
 numbers into a real scaling study, and a rising-rate test would find the stream's top speed. Finally,
@@ -917,14 +925,14 @@ B. Pang, L. Lee, and S. Vaithyanathan, ``Thumbs up? Sentiment classification usi
 techniques,'' in \emph{Proc. Conf. Empirical Methods in Natural Language Processing (EMNLP)}, 2002,
 pp. 79--86, doi: \href{https://doi.org/10.3115/1118693.1118704}{10.3115/1118693.1118704}.
 
-\bibitem{liu2012}
-B. Liu, \emph{Sentiment Analysis and Opinion Mining}. San Rafael, CA, USA: Morgan \& Claypool, 2012,
-doi: \href{https://doi.org/10.2200/S00416ED1V01Y201204HLT016}{10.2200/S00416ED1V01Y201204HLT016}.
-
 \bibitem{joachims1998}
 T. Joachims, ``Text categorization with support vector machines: Learning with many relevant
 features,'' in \emph{Proc. 10th European Conf. Machine Learning (ECML)}, 1998, pp. 137--142,
 doi: \href{https://doi.org/10.1007/BFb0026683}{10.1007/BFb0026683}.
+
+\bibitem{liu2012}
+B. Liu, \emph{Sentiment Analysis and Opinion Mining}. San Rafael, CA, USA: Morgan \& Claypool, 2012,
+doi: \href{https://doi.org/10.2200/S00416ED1V01Y201204HLT016}{10.2200/S00416ED1V01Y201204HLT016}.
 
 \bibitem{dean2008}
 J. Dean and S. Ghemawat, ``MapReduce: Simplified data processing on large clusters,''
