@@ -1,5 +1,6 @@
 """Preprocess the Amazon reviews CSV into a Parquet dataset ready for training.
 
+First prints the schema, data types and basic column statistics of the raw data (also saved in the report).
 Steps (row count logged after each): drop nulls/empties -> drop invalid labels -> drop duplicates
 -> drop length outliers (IQR) -> clean text (lowercase, HTML, punctuation, escaped \\n) -> drop empty.
 Then an MLlib pipeline: Tokenizer -> StopWordsRemover -> HashingTF -> IDF. The fitted pipeline is saved
@@ -46,6 +47,24 @@ def build_pipeline(num_features=1 << 14):
         HashingTF(inputCol="words", outputCol="tf", numFeatures=num_features),
         IDF(inputCol="tf", outputCol="features", minDocFreq=2),
     ])
+
+
+def inspect_columns(df):
+    """Print and return the schema, data types and basic statistics of the string columns, before any filtering."""
+    df.printSchema()
+    exprs = []
+    for c in df.columns:
+        n = F.length(c)
+        exprs += [F.count(c).alias(f"{c}|non_null"), F.sum(F.col(c).isNull().cast("int")).alias(f"{c}|nulls"),
+                  F.approx_count_distinct(c).alias(f"{c}|approx_distinct"), F.min(n).alias(f"{c}|min_chars"),
+                  F.round(F.avg(n), 2).alias(f"{c}|mean_chars"), F.round(F.stddev(n), 2).alias(f"{c}|stddev_chars"),
+                  F.max(n).alias(f"{c}|max_chars")]
+    row = df.agg(*exprs).first().asDict()
+    stats = {c: {k.split("|")[1]: v for k, v in row.items() if k.startswith(c + "|")} for c in df.columns}
+    for c, s in stats.items():
+        print(f"[preprocess] column {c}: {s}", flush=True)
+    return {"schema": [{"name": f.name, "type": f.dataType.simpleString(), "nullable": f.nullable}
+                       for f in df.schema.fields], "column_stats": stats}
 
 
 def _step(steps, name, df, prev=None):
@@ -103,7 +122,8 @@ def main():
              .config("spark.hadoop.dfs.replication", a.replication).getOrCreate())
     spark.sparkContext.setLogLevel("WARN")
 
-    raw = read_csv(spark, a.input)
+    raw = read_csv(spark, a.input).toDF("label", "title", "text")
+    inspection = inspect_columns(raw)
     steps = []
     df = filter_rows(raw, steps)
 
@@ -113,6 +133,7 @@ def main():
     out = out.filter(F.size("words") > 0).select("label", "clean", "words", "features")
     out = out.repartition(a.partitions)  # even file sizes for the training job
     out = _step(steps, "after cleaning (reviews left with >= 1 token)", out)
+    out.printSchema()
 
     out.write.mode("overwrite").parquet(a.output)
     model.write().overwrite().save(a.pipeline_out)
@@ -121,7 +142,8 @@ def main():
                 for r in model.stages[0].transform(df).select("text", "clean").limit(3).collect()]
     class_counts = {str(r["label"]): r["count"] for r in out.groupBy("label").count().collect()}
     report = {"input": a.input, "output": a.output, "pipeline": a.pipeline_out,
-              "num_features": a.num_features, "steps": steps, "class_counts": class_counts,
+              "num_features": a.num_features, "raw_inspection": inspection,
+              "output_schema": dict(out.dtypes), "steps": steps, "class_counts": class_counts,
               "examples": examples, "seconds": round(time.time() - t0, 1)}
     with open(a.report, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
